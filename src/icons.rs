@@ -371,3 +371,13 @@ pub fn pause(p: &Painter, r: Rect, c: Color32) {
         p.rect_filled(Rect::from_min_max(at(r, x, 4.0), at(r, x + 4.5, 20.0)), 0.0, c);
     }
 }
+
+pub fn note(p: &Painter, r: Rect, c: Color32) {
+    let stem = Stroke::new(r.width() / 14.0, c);
+    p.line_segment([at(r, 9.0, 18.0), at(r, 9.0, 5.5)], stem);
+    p.line_segment([at(r, 19.0, 16.0), at(r, 19.0, 3.5)], stem);
+    let beam = vec![at(r, 8.2, 5.0), at(r, 19.8, 2.6), at(r, 19.8, 6.4), at(r, 8.2, 8.8)];
+    p.add(Shape::convex_polygon(beam, c, Stroke::NONE));
+    p.circle_filled(at(r, 6.6, 18.4), r.width() / 8.0, c);
+    p.circle_filled(at(r, 16.6, 16.4), r.width() / 8.0, c);
+}

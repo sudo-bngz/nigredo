@@ -36,7 +36,7 @@ impl Stage {
         let mut frame = self.ground.clone();
         let mut shapes = expand(&self.drawing, self.still..marks.len(), clock);
         if let Some(wet) = wet {
-            shapes.extend(wet.expand_at(self.drawing.seed, marks.len(), clock));
+            shapes.extend(wet.expand_at(self.drawing.scene(clock), marks.len()));
         }
         render::draw(&mut frame, &shapes, &self.view);
         frame
@@ -46,7 +46,7 @@ impl Stage {
 /// The shapes of these marks, computed on all cores and kept in order.
 fn expand(drawing: &Drawing, range: std::ops::Range<usize>, clock: Clock) -> Vec<Shape> {
     let work = |range: std::ops::Range<usize>| -> Vec<Shape> {
-        range.flat_map(|i| drawing.marks[i].expand_at(drawing.seed, i, clock)).collect()
+        range.flat_map(|i| drawing.marks[i].expand_at(drawing.scene(clock), i)).collect()
     };
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     if range.len() < 2 || cores == 1 {

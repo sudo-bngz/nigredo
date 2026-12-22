@@ -230,7 +230,8 @@ fn work_can_be_stopped_and_sizes_are_checked() {
 #[test]
 fn an_empty_sheet_can_be_exported() {
     let d = Drawing::with_seed(1);
-    for format in Format::ALL {
+    let made = |f: &Format| !f.is_video() || export::ffmpeg().is_some();
+    for format in Format::ALL.into_iter().filter(made) {
         for motion in
             [Motion::Still, Motion::Replay { seconds: 1.0, rate: 5, hold: 0.0, alive: false }]
         {

@@ -110,6 +110,7 @@ rack is closed, until you choose a tool in the toolbar.
 | Terrain | depends on where you are on the sheet |
 | Envelope | rises and falls with each stroke |
 | Sound | how loud the audio input is |
+| Track | the kick, bass, mids and highs of a piece of music |
 | Combine | adds, multiplies or compares two controls |
 | Hand | the weight and the speed of your gesture |
 
@@ -139,6 +140,25 @@ drift, and you can go on drawing and patching meanwhile.
 
 Marks made from the toolbar move too, if they have Displace or Glitch. When the
 machine cannot follow, the frames on screen get coarser. Exports never do.
+
+### Music
+
+**Music** in the toolbar loads a track (WAV, AIFF, FLAC, MP3, M4A, OGG...), or you
+can drop the file on the window. A built-in groove is there to try it at once. The
+tempo is found by itself, and the loop is counted in bars.
+
+- Slide on the picture of the track to choose where the loop begins. It snaps to
+  the nearest kick; with shift it does not.
+- If the tempo is wrong, drag it or type over it.
+- In the rack, the **Track** module has six outputs: **Level**, **Kick**, **Bass**,
+  **Mids**, **Hats** and **Highs**. Kick and Hats jump on each hit and fall over the
+  **Decay**. Bass, Mids and Highs follow how loud that part is.
+- With **Stroke** or **Length** instead of **Together**, the music runs along the
+  mark: its end hears what its beginning heard a moment ago. **Spread** sets how
+  long ago.
+- Exported as MP4 or MOV, the film has its music.
+
+Reading a track needs [ffmpeg](https://ffmpeg.org). The groove does not.
 
 ### Sound
 

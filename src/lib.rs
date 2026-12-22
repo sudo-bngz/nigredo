@@ -16,7 +16,8 @@ pub mod patch;
 pub mod pen;
 pub mod render;
 mod tools;
+pub mod track;
 
-pub use drawing::{Clock, Drawing};
+pub use drawing::{Clock, Drawing, Scene};
 pub use mark::{Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
 pub use patch::Patch;

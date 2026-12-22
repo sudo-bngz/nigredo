@@ -1,5 +1,6 @@
 use crate::chance::fresh_seed;
 use crate::mark::{Colour, Mark, Shape};
+use crate::track::Excerpt;
 
 /// The moment of the film. A still drawing stays at 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,12 +39,22 @@ impl Clock {
     }
 }
 
+/// What a mark needs to know besides itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Scene<'a> {
+    pub seed: u64,
+    pub clock: Clock,
+    pub excerpt: Option<&'a Excerpt>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Drawing {
     pub seed: u64,
     pub paper: Colour,
     pub marks: Vec<Mark>,
     pub clock: Clock,
+    /// The music it moves to.
+    pub excerpt: Option<Excerpt>,
 }
 
 impl Default for Drawing {
@@ -54,7 +65,11 @@ impl Default for Drawing {
 
 impl Drawing {
     pub fn with_seed(seed: u64) -> Self {
-        Self { seed, paper: [255; 3], marks: Vec::new(), clock: Clock::default() }
+        Self { seed, paper: [255; 3], marks: Vec::new(), clock: Clock::default(), excerpt: None }
+    }
+
+    pub fn scene(&self, clock: Clock) -> Scene<'_> {
+        Scene { seed: self.seed, clock, excerpt: self.excerpt.as_ref() }
     }
 
     /// Keeps every gesture and gives chance another turn.
@@ -63,7 +78,7 @@ impl Drawing {
     }
 
     pub fn shapes(&self) -> impl Iterator<Item = Shape> + '_ {
-        self.marks.iter().enumerate().flat_map(|(i, m)| m.expand_at(self.seed, i, self.clock))
+        self.marks.iter().enumerate().flat_map(|(i, m)| m.expand_at(self.scene(self.clock), i))
     }
 
     /// Whether anything changes as the clock runs.

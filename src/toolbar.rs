@@ -3,15 +3,17 @@
 
 use eframe::egui::color_picker::{Alpha, color_picker_color32};
 use eframe::egui::{
-    Align, Align2, Color32, FontId, Frame, Id, Label, Layout, Mesh, Painter, Popup,
+    Align, Align2, Color32, DragValue, FontId, Frame, Id, Label, Layout, Mesh, Painter, Popup,
     PopupCloseBehavior, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2,
     pos2, vec2,
 };
 use nigredo::patch::{Group, Kind};
+use nigredo::track::Track;
 use nigredo::{Ink, Mirror, Settings, Tool};
 
 use crate::app::App;
 use crate::icons::{self, Icon};
+use crate::music::OUTLINE;
 
 const ROW: f32 = 58.0;
 const STRIP: f32 = 26.0;
@@ -142,6 +144,7 @@ pub fn show(app: &mut App, ui: &mut Ui, canvas: Rect) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Unit {
     Film,
+    Music,
     Tool,
     Patch,
     Affect(usize),
@@ -153,6 +156,9 @@ fn units(app: &App) -> Vec<Unit> {
     let mut units = Vec::new();
     if app.film.is_some() {
         units.push(Unit::Film);
+    }
+    if app.drawing.excerpt.is_some() || app.music.is_reading() {
+        units.push(Unit::Music);
     }
     units.push(if app.playing { Unit::Patch } else { Unit::Tool });
     let on = AFFECTS.iter().enumerate().filter(|(_, a)| !app.playing && a.0.is_on(&app.settings));
@@ -258,6 +264,19 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if button(ui, name, false, picture).on_hover_text("Run the patches (Enter)").clicked() {
         app.toggle_film(ui);
     }
+    let music = button(ui, "Music", true, icons::note);
+    Popup::menu(&music).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if item(ui, icons::note, "Open a track...", "", None).clicked() {
+            app.music.ask(ui.ctx());
+        }
+        if item(ui, icons::steps, "Built-in groove", "", None).clicked() {
+            app.put_on(ui, Track::groove());
+        }
+        if app.drawing.excerpt.is_some() && item(ui, icons::clear, "No music", "", None).clicked() {
+            app.take_off();
+        }
+    });
     divider(ui);
 
     let reroll = button(ui, "Reroll", false, icons::die);
@@ -288,6 +307,7 @@ fn options(app: &mut App, ui: &mut Ui, unit: Unit) {
     }
     match unit {
         Unit::Film => film_options(app, ui),
+        Unit::Music => music_options(app, ui),
         Unit::Tool => tool_options(&mut app.settings, ui),
         Unit::Patch => patch_options(app, ui),
         Unit::Affect(i) => affect_options(i, &mut app.settings, ui),
@@ -309,6 +329,14 @@ fn film_options(app: &mut App, ui: &mut Ui) {
     let time = format!("{:.1} s", film.now);
     let (r, _) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::hover());
     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, time, FontId::proportional(11.5), TEXT);
+    if app.drawing.excerpt.is_some() {
+        // The music decides, in bars.
+        bars_menu(app, ui);
+        if link(ui, "Stop").on_hover_text("Back to the still drawing").clicked() {
+            app.stop_film();
+        }
+        return;
+    }
     label(ui, "Loop");
     let share = film.now / app.length;
     let mut root = app.length.sqrt();
@@ -397,6 +425,78 @@ fn affect_options(i: usize, s: &mut Settings, ui: &mut Ui) {
         Affect::Gradient => slider(ui, 60.0, &mut s.fade, share),
         Affect::Switcher => slider(ui, 60.0, &mut s.drift, share),
         Affect::Sound => slider(ui, 60.0, &mut s.sound, share),
+    }
+}
+
+fn bars_menu(app: &mut App, ui: &mut Ui) {
+    let name = |bars: u32| match bars {
+        0 => "To the end".to_owned(),
+        1 => "1 bar".to_owned(),
+        n => format!("{n} bars"),
+    };
+    label(ui, "Loop");
+    let text = format!("{} \u{23f7}", name(app.music.bars));
+    let button = link(ui, &text).on_hover_text(format!("{:.2} s", app.length));
+    Popup::menu(&button).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for bars in [1, 2, 4, 8, 16, 32, 64, 0] {
+            let on = Some(app.music.bars == bars);
+            if item(ui, icons::steps, &name(bars), "", on).clicked() {
+                app.set_bars(bars);
+            }
+        }
+    });
+}
+
+fn music_options(app: &mut App, ui: &mut Ui) {
+    if app.music.is_reading() {
+        title(ui, "Listening to the track\u{2026}");
+        return;
+    }
+    let Some(excerpt) = app.drawing.excerpt.clone() else {
+        return;
+    };
+    let track = &excerpt.track;
+    let mut name: String = track.name.chars().take(22).collect();
+    if name.len() < track.name.len() {
+        name.push('\u{2026}');
+    }
+    title(ui, &name);
+    let (r, hit) = ui.allocate_exact_size(vec2(OUTLINE as f32, 20.0), Sense::click_and_drag());
+    let hit = hit.on_hover_text("Where the loop begins. Shift ignores the kicks.");
+    let long = track.seconds();
+    let x = |s: f32| r.left() + r.width() * (s / long).clamp(0.0, 1.0);
+    let p = ui.painter();
+    p.rect_filled(r, 2.0, Color32::from_gray(205));
+    let window = Rect::from_x_y_ranges(x(excerpt.from)..=x(excerpt.from + app.length), r.y_range());
+    p.rect_filled(window, 2.0, Color32::from_gray(150));
+    for (i, v) in app.music.outline.iter().enumerate() {
+        let half = 0.5 + v * 8.5;
+        let at = r.left() + i as f32 + 0.5;
+        let ink = if window.x_range().contains(at) { Color32::BLACK } else { PRESSED };
+        p.vline(at, r.center().y - half..=r.center().y + half, Stroke::new(1.0, ink));
+    }
+    if let Some(film) = &app.film {
+        p.vline(x(excerpt.from + film.now), r.y_range(), Stroke::new(1.5, ALERT));
+    }
+    if hit.is_pointer_button_down_on()
+        && let Some(at) = hit.interact_pointer_pos()
+    {
+        let share = ((at.x - r.left()) / r.width()).clamp(0.0, 1.0);
+        let free = ui.input(|i| i.modifiers.shift);
+        let from = (share * long).min((long - 1.0).max(0.0));
+        app.start_at(if free { from } else { track.snap(from) });
+    }
+    let mut tempo = app.music.tempo;
+    let dial = DragValue::new(&mut tempo).range(40.0..=240.0).speed(0.05).suffix(" bpm");
+    if ui.add(dial.max_decimals(2)).on_hover_text("Drag or type to correct it").changed() {
+        app.music.tempo = tempo;
+        app.set_bars(app.music.bars);
+    }
+    label(ui, "Volume");
+    slider(ui, 60.0, &mut app.music.volume, 0.0..=1.0);
+    if let Some(problem) = app.music.problem() {
+        ui.add(Label::new(RichText::new(problem).size(11.5).color(ALERT)).truncate());
     }
 }
 

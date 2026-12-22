@@ -47,6 +47,7 @@ pub enum Kind {
     Terrain,
     Envelope,
     Sound,
+    Track,
     Combine,
     Sheet,
 }
@@ -124,6 +125,8 @@ impl Patch {
             let knobs = m.kind.spec().knobs.iter().zip(&m.knobs);
             let flows = knobs.filter(|(k, _)| k.is_flow()).any(|(k, p)| k.value(*p).abs() >= 0.005);
             let waits = m.kind == Kind::Envelope && m.switches.first() == Some(&0);
+            // Music always moves.
+            let flows = flows || m.kind == Kind::Track;
             flows && !waits && !m.off && self.cables.iter().any(|c| c.from.0 == m.id)
         })
     }

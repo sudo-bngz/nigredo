@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::drawing::Clock;
+use crate::drawing::{Clock, Scene};
 use crate::geometry::{Bounds, Contour, Point};
 use crate::patch::{self, Env, Patch};
 
@@ -178,20 +178,19 @@ impl Shape {
 impl Mark {
     /// `index` is the position of the mark in the drawing.
     pub fn expand(&self, seed: u64, index: usize) -> Vec<Shape> {
-        self.expand_at(seed, index, Clock::default())
+        self.expand_at(Scene { seed, clock: Clock::default(), excerpt: None }, index)
     }
 
-    /// The same at another moment of the film.
-    pub fn expand_at(&self, seed: u64, index: usize, clock: Clock) -> Vec<Shape> {
+    /// The same in the film.
+    pub fn expand_at(&self, scene: Scene, index: usize) -> Vec<Shape> {
         let s = &self.settings;
         let env = Env {
             ink: s.ink,
             opacity: s.opacity,
             line: s.line,
             centre: self.centre,
-            seed,
+            scene,
             mark: index as u64,
-            clock,
         };
         match &self.patch {
             Some(patch) => patch::play(patch, &self.samples, env),
