@@ -29,6 +29,16 @@ The ten tools, the affects, and every key of Nigredo.
 <li><kbd>o</kbd> goes from fill to line. Ink is always filled.</li>
 </ul>
 
+<h2 id="files">Files</h2>
+<p>The <b>File</b> menu opens and saves drawings, and lists the last ones. A <code>.nigredo</code> file holds your gestures, not a picture of them: everything can still be changed when you open it again, down to the last knob.</p>
+<ul>
+<li>You can drop a <code>.nigredo</code> file on the window, or give its name in the terminal: <code>cargo run --release -- drawing.nigredo</code></li>
+<li>A star in the title of the window means that something is not saved yet. Nigredo asks before you lose it.</li>
+<li>If the program stops badly, it offers your drawing the next time you start it, as it was a few seconds before.</li>
+<li>The file does not contain the track, only where it is. Keep both in the same folder, and you can move that folder anywhere. If the track is missing, open it again with <b>Music</b>: your bars are kept.</li>
+<li>To show a drawing to somebody who does not have Nigredo, <a href="export.html">export</a> it instead.</li>
+</ul>
+
 <h2 id="chance">Seeds</h2>
 <p>Chance comes from a seed, shown at the right of the toolbar. The same gestures with the same seed always give the same drawing. <kbd>r</kbd> keeps the gestures and takes another seed.</p>
 
@@ -51,6 +61,8 @@ The ten tools, the affects, and every key of Nigredo.
 <tr><td><kbd>r</kbd></td><td>reroll: the same gestures with new chance</td></tr>
 <tr><td><kbd>e</kbd></td><td>export</td></tr>
 <tr><td><kbd>cmd</kbd> or <kbd>ctrl</kbd> <kbd>n</kbd></td><td>new sheet</td></tr>
+<tr><td><kbd>cmd</kbd> or <kbd>ctrl</kbd> <kbd>s</kbd></td><td>save, and with <kbd>shift</kbd> under another name</td></tr>
+<tr><td><kbd>cmd</kbd> or <kbd>ctrl</kbd> <kbd>o</kbd></td><td>open</td></tr>
 <tr><td><kbd>cmd</kbd> or <kbd>ctrl</kbd> <kbd>z</kbd></td><td>undo, and with <kbd>shift</kbd> redo; in the rack, for its cables</td></tr>
 <tr><td><kbd>cmd</kbd> or <kbd>ctrl</kbd> <kbd>l</kbd></td><td>show or hide the layers</td></tr>
 <tr><td><kbd>cmd</kbd> or <kbd>ctrl</kbd> <kbd>shift</kbd> <kbd>n</kbd></td><td>new layer</td></tr>

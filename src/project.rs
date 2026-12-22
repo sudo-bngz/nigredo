@@ -1,0 +1,415 @@
+//! Drawings as files.
+//!
+//! A `.nigredo` file is JSON. It holds the gestures and what was done with them
+//! rather than the shapes, so everything can still be changed once it is open.
+//! The names of its fields are those of the files that people have, so they stay:
+//! what is added later needs a default, and what is unknown is skipped.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::drawing::{Clock, Drawing};
+use crate::geometry::{Bounds, Point, pt};
+use crate::layer::{Blend, Layer, Placed};
+use crate::mark::{Colour, Mark, Sample, Settings};
+use crate::patch::Patch;
+
+/// Grows when older versions could no longer read the files.
+const VERSION: u32 = 1;
+pub const EXTENSION: &str = "nigredo";
+
+/// Everything that a file brings back.
+#[derive(Clone, Debug)]
+pub struct Project {
+    /// Without its music, which has to be read first.
+    pub drawing: Drawing,
+    /// The part of the plane that the sheet shows.
+    pub place: Bounds,
+    pub sheet: Option<Paper>,
+    pub cue: Option<Cue>,
+    pub hand: Hand,
+}
+
+/// The format of the sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Paper {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub density: u32,
+}
+
+/// Which music, and what part of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cue {
+    /// `None` for the groove that comes with the program.
+    pub track: Option<PathBuf>,
+    /// Where the loop begins, in seconds.
+    pub from: f32,
+    pub tempo: f32,
+    /// How many bars are looped, or 0 for all of them.
+    pub bars: u32,
+}
+
+/// What the hand was holding.
+#[derive(Clone, Debug)]
+pub struct Hand {
+    pub settings: Settings,
+    pub colour: Colour,
+    pub patch: Arc<Patch>,
+    /// Whether the patch draws, rather than the toolbar.
+    pub playing: bool,
+}
+
+impl Default for Hand {
+    fn default() -> Self {
+        let settings = Settings::default();
+        Self { settings, colour: [0; 3], patch: Arc::default(), playing: false }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct File {
+    /// Says what the file is, and its version.
+    nigredo: u32,
+    seed: u64,
+    paper: Colour,
+    #[serde(default)]
+    active: usize,
+    layers: Vec<FileLayer>,
+    /// The patches of the marks. Most marks share theirs with others.
+    #[serde(default)]
+    patches: Vec<Patch>,
+    /// Left, top, right, bottom.
+    place: [f32; 4],
+    #[serde(default)]
+    sheet: Option<Paper>,
+    /// Seconds of the loop.
+    #[serde(default = "usual_length")]
+    length: f32,
+    #[serde(default)]
+    music: Option<FileCue>,
+    #[serde(default)]
+    hand: Option<FileHand>,
+}
+
+fn usual_length() -> f32 {
+    Clock::default().length
+}
+
+fn full() -> f32 {
+    1.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileLayer {
+    name: String,
+    #[serde(default = "yes")]
+    visible: bool,
+    #[serde(default)]
+    locked: bool,
+    #[serde(default = "full")]
+    opacity: f32,
+    #[serde(default)]
+    blend: Blend,
+    marks: Vec<FileMark>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileMark {
+    id: usize,
+    settings: Settings,
+    /// Its place among the patches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<usize>,
+    centre: [f32; 2],
+    /// Across, down, time, pressure and sound of each reading.
+    samples: Vec<(f32, f32, f32, Option<f32>, f32)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileCue {
+    /// From the folder of the file, so that both can move together.
+    #[serde(default)]
+    near: Option<PathBuf>,
+    /// From the root of the disk.
+    #[serde(default)]
+    path: Option<PathBuf>,
+    from: f32,
+    tempo: f32,
+    bars: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileHand {
+    settings: Settings,
+    colour: Colour,
+    #[serde(default)]
+    patch: Option<usize>,
+    #[serde(default)]
+    playing: bool,
+}
+
+/// Gives each patch a place in the file, once.
+#[derive(Default)]
+struct Shelf(Vec<Arc<Patch>>);
+
+impl Shelf {
+    fn place(&mut self, patch: &Arc<Patch>) -> usize {
+        let same = |p: &Arc<Patch>| Arc::ptr_eq(p, patch) || p == patch;
+        // The last ones are the most likely.
+        self.0.iter().rposition(same).unwrap_or_else(|| {
+            self.0.push(patch.clone());
+            self.0.len() - 1
+        })
+    }
+}
+
+impl Project {
+    /// The text of the file, for this folder.
+    pub fn to_text(&self, folder: Option<&Path>) -> String {
+        let d = &self.drawing;
+        let mut shelf = Shelf::default();
+        let layers = d
+            .layers
+            .iter()
+            .map(|l| FileLayer {
+                name: l.name.clone(),
+                visible: l.visible,
+                locked: l.locked,
+                opacity: l.opacity,
+                blend: l.blend,
+                marks: l.marks.iter().map(|p| write_mark(p, &mut shelf)).collect(),
+            })
+            .collect();
+        let hand = FileHand {
+            settings: self.hand.settings,
+            colour: self.hand.colour,
+            patch: Some(shelf.place(&self.hand.patch)),
+            playing: self.hand.playing,
+        };
+        let music = self.cue.as_ref().map(|c| FileCue {
+            near: c.track.as_deref().zip(folder).and_then(|(t, f)| near(t, f)),
+            path: c.track.clone(),
+            from: c.from,
+            tempo: c.tempo,
+            bars: c.bars,
+        });
+        let b = self.place;
+        let file = File {
+            nigredo: VERSION,
+            seed: d.seed,
+            paper: d.paper,
+            active: d.active,
+            layers,
+            patches: shelf.0.iter().map(|p| (**p).clone()).collect(),
+            place: [b.x0, b.y0, b.x1, b.y1],
+            sheet: self.sheet.clone(),
+            length: d.clock.length,
+            music,
+            hand: Some(hand),
+        };
+        serde_json::to_string(&file).unwrap_or_default()
+    }
+
+    /// Reads such a text. What cannot be right in it is put right.
+    pub fn from_text(text: &str, folder: Option<&Path>) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        struct Stamp {
+            nigredo: u32,
+        }
+        let stamp: Stamp =
+            serde_json::from_str(text).map_err(|_| "this is not a nigredo file".to_owned())?;
+        if stamp.nigredo > VERSION {
+            return Err("it was made with a newer version of nigredo".into());
+        }
+        let file: File = serde_json::from_str(text).map_err(|e| format!("it is damaged: {e}"))?;
+        let patches: Vec<Arc<Patch>> =
+            file.patches.into_iter().map(|p| Arc::new(p.repaired())).collect();
+        let patch = |i: Option<usize>| i.and_then(|i| patches.get(i)).cloned();
+        let mut layers: Vec<Layer> = file
+            .layers
+            .into_iter()
+            .map(|l| Layer {
+                name: l.name,
+                visible: l.visible,
+                locked: l.locked,
+                opacity: within(l.opacity, 0.0, 1.0, 1.0),
+                blend: l.blend,
+                marks: l.marks.into_iter().map(|m| read_mark(m, &patch)).collect(),
+            })
+            .collect();
+        if layers.is_empty() {
+            layers.push(Layer::new("Layer 1"));
+        }
+        let [x0, y0, x1, y1] = file.place.map(|v| within(v, -1e6, 1e6, 0.0));
+        let place = if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 {
+            Bounds { x0, y0, x1, y1 }
+        } else {
+            Bounds { x0: 0.0, y0: 0.0, x1: 1200.0, y1: 740.0 }
+        };
+        let sheet = file.sheet.map(|s| Paper {
+            width: s.width.clamp(1, crate::export::LONGEST_SIDE),
+            height: s.height.clamp(1, crate::export::LONGEST_SIDE),
+            density: s.density.clamp(1, 2400),
+            ..s
+        });
+        let cue = file.music.map(|m| {
+            // From the file first: it may have moved with its music. Then where it
+            // was, then under the same name in the folder of the file.
+            let from_here = m.near.zip(folder).map(|(near, f)| straight(&f.join(near)));
+            let name = m.path.as_deref().and_then(Path::file_name);
+            let beside = name.zip(folder).map(|(name, f)| f.join(name));
+            let track = [from_here, m.path.clone(), beside];
+            let track = track.into_iter().flatten().find(|p| p.is_file()).or(m.path);
+            Cue {
+                track,
+                from: within(m.from, 0.0, 1e6, 0.0),
+                tempo: within(m.tempo, 40.0, 240.0, 120.0),
+                bars: m.bars.min(512),
+            }
+        });
+        let hand = file.hand.map_or_else(Hand::default, |h| Hand {
+            settings: repaired(h.settings),
+            colour: h.colour,
+            patch: patch(h.patch).unwrap_or_default(),
+            playing: h.playing,
+        });
+        let drawing = Drawing {
+            seed: file.seed,
+            paper: file.paper,
+            active: file.active.min(layers.len() - 1),
+            layers,
+            clock: Clock { now: 0.0, length: within(file.length, 0.5, 36_000.0, usual_length()) },
+            excerpt: None,
+        };
+        Ok(Self { drawing, place, sheet, cue, hand })
+    }
+
+    /// Writes the file. An older one is only replaced once this one is complete.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let whole = std::path::absolute(path).map_err(|e| e.to_string())?;
+        replace(path, &self.to_text(whole.parent()))
+    }
+
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::InvalidData => "this is not a nigredo file".to_owned(),
+            _ => e.to_string(),
+        })?;
+        let whole = std::path::absolute(path).map_err(|e| e.to_string())?;
+        Self::from_text(&text, whole.parent())
+    }
+}
+
+/// Writes a text beside the file, then puts it in its place, so that a full disk
+/// or a power cut never leaves half a file.
+pub fn replace(path: &Path, text: &str) -> Result<(), String> {
+    // Through a link, the file it leads to is the one to replace.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mut name = path.file_name().ok_or("it has no name")?.to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let draft = path.with_file_name(name);
+    let write = || -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&draft)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&draft, path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&draft);
+        e.to_string()
+    })
+}
+
+/// The way from a folder to a file, if they are on the same disk.
+fn near(file: &Path, folder: &Path) -> Option<PathBuf> {
+    let (file, folder): (Vec<Component>, Vec<Component>) =
+        (file.components().collect(), folder.components().collect());
+    let shared = file.iter().zip(&folder).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return None;
+    }
+    let up = std::iter::repeat_n(Component::ParentDir, folder.len() - shared);
+    Some(up.chain(file[shared..].iter().copied()).collect())
+}
+
+/// The same path without going up and down again.
+fn straight(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+fn write_mark(p: &Placed, shelf: &mut Shelf) -> FileMark {
+    let m = &p.mark;
+    FileMark {
+        id: p.id,
+        settings: m.settings,
+        patch: m.patch.as_ref().map(|p| shelf.place(p)),
+        centre: [m.centre.x, m.centre.y],
+        samples: m.samples.iter().map(|s| (s.at.x, s.at.y, s.time, s.pressure, s.sound)).collect(),
+    }
+}
+
+fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) -> Placed {
+    let far = 1e5;
+    let samples = m
+        .samples
+        .into_iter()
+        .filter(|(x, y, time, ..)| x.abs() < far && y.abs() < far && time.is_finite())
+        .map(|(x, y, time, pressure, sound)| Sample {
+            at: pt(x, y),
+            time,
+            pressure: pressure.map(|p| within(p, 0.0, 1.0, 0.5)),
+            sound: within(sound, 0.0, 1.0, 0.0),
+        })
+        .collect();
+    let [x, y] = m.centre.map(|v| within(v, -far, far, 0.0));
+    let mark = Mark {
+        settings: repaired(m.settings),
+        patch: patch(m.patch),
+        samples,
+        centre: Point { x, y },
+    };
+    // Leaves room for the marks to come.
+    Placed { id: m.id.min(usize::MAX / 2), mark: Arc::new(mark) }
+}
+
+/// Bounds a value that comes from outside, or takes another when it is none.
+fn within(v: f32, low: f32, high: f32, rest: f32) -> f32 {
+    if v.is_finite() { v.clamp(low, high) } else { rest }
+}
+
+/// Settings that the toolbar could have given.
+fn repaired(s: Settings) -> Settings {
+    let usual = Settings::default();
+    let share = |v: f32, rest: f32| within(v, 0.0, 1.0, rest);
+    Settings {
+        size: within(s.size, 1.0, 200.0, usual.size),
+        chaos: share(s.chaos, usual.chaos),
+        opacity: share(s.opacity, usual.opacity),
+        line: s.line.map(|w| within(w, 0.1, 200.0, 2.0)),
+        drift: share(s.drift, 0.0),
+        folds: s.folds.clamp(1, 16),
+        echoes: s.echoes.min(8),
+        bend: share(s.bend, 0.0),
+        glitch: share(s.glitch, 0.0),
+        fade: share(s.fade, 0.0),
+        sound: share(s.sound, 0.0),
+        ..s
+    }
+}

@@ -3,6 +3,7 @@
 use eframe::egui::{Align2, Color32, FontId, Painter, Rect, Stroke, Vec2, pos2, vec2};
 use nigredo::Drawing;
 use nigredo::geometry::{Bounds, Point, pt};
+use nigredo::project::Paper;
 
 /// A picture of a known size.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +37,15 @@ pub const SHEETS: [Sheet; 11] = [
 /// The points of a sheet, whatever its shape: about as many as in the window,
 /// so that a tool of a given size weighs the same on all of them.
 const POINTS: f32 = 1200.0 * 740.0;
+
+impl From<Paper> for Sheet {
+    fn from(p: Paper) -> Self {
+        let own = Self { name: "Custom", width: p.width, height: p.height, density: p.density };
+        // Under its name again, if it still has one.
+        let same = |s: &&Self| Self { name: own.name, ..**s } == own;
+        SHEETS.iter().find(same).copied().unwrap_or(own)
+    }
+}
 
 impl Sheet {
     pub fn custom(width: u32, height: u32) -> Self {

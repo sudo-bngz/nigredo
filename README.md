@@ -71,6 +71,8 @@ strip below shows the options of whatever is active.
 | `z` | guides: center, thirds, the zones that Instagram covers |
 | `r` | reroll: the same gestures, with new chance |
 | `e` | export |
+| `cmd`/`ctrl` `s` | save, and with `shift` under another name |
+| `cmd`/`ctrl` `o` | open |
 | `cmd`/`ctrl` `n` | clear |
 | `cmd`/`ctrl` `z` | undo, and with `shift` redo |
 | `cmd`/`ctrl` `l` | layers |
@@ -87,6 +89,16 @@ your own. What is on the sheet is what is exported.
 
 Affects add up. Displace and Glitch belong to the drawing, not to the mark:
 everything is bent and cut in the same places.
+
+### Files
+
+A drawing is saved as a `.nigredo` file: JSON, with the gestures, layers, patches,
+format and loop. It tells where the track is, but does not contain it: keep them in
+the same folder to move them together. Give a file to nigredo to open it, or drop it
+on the window.
+
+What is not saved is kept aside every few seconds, in `nigredo/aside` in the data
+folder of your system, and offered again after a crash.
 
 ### Layers
 

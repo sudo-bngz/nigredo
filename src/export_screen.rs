@@ -148,7 +148,13 @@ pub struct ExportScreen {
 }
 
 impl ExportScreen {
-    pub fn new(ui: &Ui, drawing: &Drawing, sheet: Bounds, habits: Habits) -> Self {
+    pub fn new(
+        ui: &Ui,
+        drawing: &Drawing,
+        sheet: Bounds,
+        habits: Habits,
+        name: Option<String>,
+    ) -> Self {
         let ink = match drawing.is_empty() {
             true => sheet,
             false => export::area(drawing, (1.0, 1.0), Area::Drawing),
@@ -161,7 +167,7 @@ impl ExportScreen {
             TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::NEAREST };
         Self {
             sources: [sheet, ink],
-            name: format!("nigredo-{}", drawing.seed),
+            name: name.unwrap_or_else(|| format!("nigredo-{}", drawing.seed)),
             prover: Prover::new(ui.ctx().clone(), drawing.clone()),
             chequers: ui.ctx().load_texture("chequers", tile, options),
             drawing,

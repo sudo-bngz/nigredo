@@ -2,7 +2,7 @@
 //! spectrum is, where the hits are, and the tempo.
 
 use std::f32::consts::{PI, TAU};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Frames of sound per second. Everything is brought to this rate.
@@ -30,6 +30,8 @@ impl Part {
 
 pub struct Track {
     pub name: String,
+    /// The file it was read from, if there is one.
+    pub source: Option<PathBuf>,
     /// Left and right, one after the other.
     pub sound: Vec<i16>,
     /// Every hundredth of a second, from 0 to 1: level, bass, mids, highs.
@@ -80,7 +82,8 @@ impl Track {
         if sound.len() < RATE as usize {
             return Err("there is no sound in it, or less than half a second".into());
         }
-        Ok(Self::new(name.unwrap_or_default(), sound))
+        let source = std::path::absolute(path).ok();
+        Ok(Self { source, ..Self::new(name.unwrap_or_default(), sound) })
     }
 
     /// Listens to the whole track at once.
@@ -100,7 +103,7 @@ impl Track {
         let tempo = tempo(&bass, &highs);
         let parts = [all, bass, mids, highs].map(even);
         let levels = (0..parts[0].len()).map(|i| std::array::from_fn(|k| parts[k][i])).collect();
-        Self { name, sound, levels, kicks, hats, tempo }
+        Self { name, source: None, sound, levels, kicks, hats, tempo }
     }
 
     pub fn seconds(&self) -> f32 {

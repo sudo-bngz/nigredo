@@ -1,0 +1,165 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use nigredo::film::Stage;
+use nigredo::geometry::{Bounds, pt};
+use nigredo::patch::PRESETS;
+use nigredo::project::{Cue, Hand, Paper, Project};
+use nigredo::render::View;
+use nigredo::{Blend, Clock, Drawing, Ink, Layer, Mark, Patch, Sample, Settings, Tool};
+
+fn mark(tool: Tool, patch: Option<Arc<Patch>>, y: f32) -> Mark {
+    let samples = (0..70)
+        .map(|i| Sample {
+            at: pt(30.1 + i as f32 * 3.3, y + (i as f32 * 0.17).sin() * 21.7),
+            time: 1234.567 + i as f32 * 0.0123,
+            pressure: (i % 3 > 0).then_some(0.1 + i as f32 / 100.0),
+            sound: i as f32 / 77.0,
+        })
+        .collect();
+    let settings = Settings { tool, size: 17.3, chaos: 0.7, folds: 3, ..Settings::default() };
+    Mark { settings, patch, samples, centre: pt(150.5, 99.25) }
+}
+
+fn project() -> Project {
+    let shared = Arc::new((PRESETS[0].make)());
+    let mut d = Drawing::with_seed(u64::MAX - 12_345);
+    d.paper = [12, 200, 7];
+    d.draw(mark(Tool::Roots, None, 60.0));
+    d.draw(mark(Tool::Ink, Some(shared.clone()), 90.0));
+    d.layers.push(Layer { opacity: 0.35, blend: Blend::Multiply, ..Layer::new("Yeux \"é\"") });
+    d.active = 1;
+    d.draw(mark(Tool::Blot, Some(shared.clone()), 120.0));
+    let paper = Mark {
+        settings: Settings { ink: Ink::Paper, ..Settings::default() },
+        ..mark(Tool::Shape, None, 110.0)
+    };
+    d.draw(paper);
+    d.layers.push(Layer { visible: false, locked: true, ..Layer::new("Hidden") });
+    // The numbers of the marks are not always in a row.
+    d.layers[0].marks.remove(0);
+    d.clock = Clock { now: 0.0, length: 7.742 };
+    Project {
+        drawing: d,
+        place: Bounds { x0: -20.5, y0: 3.0, x1: 691.0, y1: 1268.25 },
+        sheet: Some(Paper { name: "Reel".into(), width: 1080, height: 1920, density: 72 }),
+        cue: None,
+        hand: Hand { patch: shared, playing: true, colour: [1, 2, 3], ..Hand::default() },
+    }
+}
+
+fn picture(d: &Drawing) -> Vec<u8> {
+    let view = View::sheet(d.paper, 1.0);
+    Stage::still(d, &view, 300, 200).unwrap().data().to_vec()
+}
+
+#[test]
+fn a_file_brings_the_same_drawing_back() {
+    let p = project();
+    let text = p.to_text(None);
+    let back = Project::from_text(&text, None).unwrap();
+    let (a, b) = (&p.drawing, &back.drawing);
+    assert_eq!((a.seed, a.paper, a.active, a.clock), (b.seed, b.paper, b.active, b.clock));
+    for (a, b) in a.layers.iter().zip(&b.layers) {
+        assert_eq!((&a.name, a.visible, a.locked), (&b.name, b.visible, b.locked));
+        assert_eq!((a.opacity, a.blend, a.marks.len()), (b.opacity, b.blend, b.marks.len()));
+        for (a, b) in a.marks.iter().zip(&b.marks) {
+            assert_eq!((a.id, a.mark.settings), (b.id, b.mark.settings));
+            // To the last bit: chance would make something else of any other.
+            assert_eq!((&a.mark.samples, a.mark.centre), (&b.mark.samples, b.mark.centre));
+            assert_eq!(a.mark.patch, b.mark.patch);
+        }
+    }
+    assert_eq!(picture(a), picture(b));
+    assert_eq!((back.place, &back.sheet), (p.place, &p.sheet));
+    assert_eq!((back.hand.playing, back.hand.colour), (true, [1, 2, 3]));
+    assert_eq!(back.hand.patch, p.hand.patch);
+    // The patch that is shared is written once, and shared again.
+    assert_eq!(text.matches("\"modules\"").count(), 1);
+    assert!(Arc::ptr_eq(b.layers[0].marks[0].mark.patch.as_ref().unwrap(), &back.hand.patch));
+    // Saving what was opened gives the same file.
+    assert_eq!(back.to_text(None), text);
+}
+
+fn cue_of(bars: u32) -> Cue {
+    Cue { track: None, from: 12.5, tempo: 124.0, bars }
+}
+
+#[test]
+fn music_is_found_where_it_went() {
+    let root = std::env::temp_dir().join(format!("nigredo-project-{}", std::process::id()));
+    let (old, new) = (root.join("old"), root.join("new"));
+    std::fs::create_dir_all(old.join("music")).unwrap();
+    std::fs::create_dir_all(old.join("video")).unwrap();
+    let track = old.join("music/track.wav");
+    std::fs::write(&track, "x").unwrap();
+    let cue = Cue { track: Some(track.clone()), ..cue_of(8) };
+    let p = Project { cue: Some(cue.clone()), ..project() };
+    let file = old.join("video/clip.nigredo");
+    p.save(&file).unwrap();
+    assert_eq!(Project::open(&file).unwrap().cue, Some(cue));
+    // Both move together.
+    std::fs::rename(&old, &new).unwrap();
+    let found = Project::open(&new.join("video/clip.nigredo")).unwrap().cue.unwrap();
+    let found = std::fs::canonicalize(found.track.unwrap()).unwrap();
+    assert_eq!(found, std::fs::canonicalize(new.join("music/track.wav")).unwrap());
+    // Without its track, the file still says which one it was.
+    std::fs::remove_file(new.join("music/track.wav")).unwrap();
+    let lost = Project::open(&new.join("video/clip.nigredo")).unwrap().cue.unwrap();
+    assert_eq!((lost.track, lost.bars), (Some(track.clone()), 8));
+    // Saved so, then put beside the file, it is found again.
+    let p = Project { cue: Some(Cue { track: Some(track.clone()), ..cue_of(8) }), ..project() };
+    p.save(&new.join("video/clip.nigredo")).unwrap();
+    std::fs::write(new.join("video/track.wav"), "x").unwrap();
+    let found = Project::open(&new.join("video/clip.nigredo")).unwrap().cue.unwrap();
+    assert_eq!(found.track, Some(new.join("video/track.wav")));
+    std::fs::remove_file(new.join("video/track.wav")).unwrap();
+    // Nothing else is left behind.
+    assert_eq!(std::fs::read_dir(new.join("video")).unwrap().count(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bad_files_are_refused_or_repaired() {
+    for text in ["", "{}", "[1, 2]", "{\"nigredo\": 1}", "{\"nigredo\": \"a\"}"] {
+        assert!(Project::from_text(text, None).is_err(), "{text}");
+    }
+    let newer = Project::from_text("{\"nigredo\": 99}", None).unwrap_err();
+    assert!(newer.contains("newer"), "{newer}");
+    assert!(Project::open(Path::new("/nowhere/at/all.nigredo")).is_err());
+
+    // The least there can be.
+    let least = r#"{"nigredo":1,"seed":4,"paper":[9,9,9],"layers":[],"place":[0,0,0,0]}"#;
+    let p = Project::from_text(least, None).unwrap();
+    assert!(p.drawing.layers.len() == 1 && p.drawing.is_empty() && p.place.x1 > 100.0);
+
+    // Values that would freeze the program, and a patch that is not there.
+    let wild = r#"{"nigredo":1,"seed":4,"paper":[9,9,9],"active":7,"length":0,"later":true,
+        "place":[0,0,300,200],"layers":[{"name":"a","opacity":9,"marks":[{"id":3,"patch":5,
+        "centre":[1e30,0],"settings":{"tool":"Web","size":1e9,"folds":4000000,"echoes":900000},
+        "samples":[[10,10,0,null,0],[1e20,5,1,0.5,0],[90,60,1,7,0]]}]}]}"#;
+    let p = Project::from_text(wild, None).unwrap();
+    let layer = &p.drawing.layers[0];
+    let mark = &layer.marks[0].mark;
+    assert_eq!((layer.opacity, p.drawing.active, mark.samples.len()), (1.0, 0, 2));
+    assert!(mark.settings.size <= 200.0 && mark.settings.folds <= 16 && mark.settings.echoes <= 8);
+    assert!(mark.patch.is_none() && p.drawing.clock.length >= 0.5);
+    picture(&p.drawing);
+}
+
+#[test]
+fn a_failed_save_leaves_the_file_as_it_was() {
+    let dir = std::env::temp_dir().join(format!("nigredo-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file: PathBuf = dir.join("a.nigredo");
+    let p = project();
+    p.save(&file).unwrap();
+    p.save(&file).unwrap();
+    assert!(p.save(&dir.join("missing/a.nigredo")).is_err());
+    // A folder cannot be replaced by a file.
+    std::fs::create_dir(dir.join("b.nigredo")).unwrap();
+    assert!(p.save(&dir.join("b.nigredo")).is_err());
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

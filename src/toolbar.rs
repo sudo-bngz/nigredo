@@ -12,9 +12,9 @@ use nigredo::patch::{Group, Kind};
 use nigredo::track::Track;
 use nigredo::{Ink, Mirror, Settings, Tool};
 
-use crate::app::App;
+use crate::app::{App, Next};
 use crate::icons::{self, Icon};
-use crate::music::OUTLINE;
+use crate::music::{Music, OUTLINE};
 use crate::sheet::{SHEETS, Sheet};
 
 const ROW: f32 = 58.0;
@@ -197,13 +197,15 @@ fn arrange(ui: &Ui, units: &[Unit], available: f32) -> (Vec<Vec2>, usize) {
 }
 
 fn buttons(app: &mut App, ui: &mut Ui) {
+    let file = button(ui, "File", true, icons::file);
+    Popup::menu(&file).frame(menu_frame()).show(|ui| files(app, ui));
     let line = app.settings.line.is_some();
     let style = if line { icons::style_line } else { icons::style_fill };
     if button(ui, "Style", false, style).on_hover_text("Fill or line (O)").clicked() {
         app.toggle_line();
     }
     if button(ui, "Clear", false, icons::clear).on_hover_text("New sheet (Cmd/Ctrl N)").clicked() {
-        app.new_sheet();
+        app.clear(ui.ctx());
     }
     let format = button(ui, "Format", true, icons::format);
     let menu = Popup::menu(&format).frame(menu_frame());
@@ -276,11 +278,15 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     let music = button(ui, "Music", true, icons::note);
     Popup::menu(&music).frame(menu_frame()).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if item(ui, icons::note, "Open a track...", "", None).clicked() {
-            app.music.ask(ui.ctx());
+        if item(ui, icons::note, "Open a track...", "", None).clicked()
+            && let Some(path) = Music::ask()
+        {
+            app.load(ui.ctx(), path);
         }
         if item(ui, icons::steps, "Built-in groove", "", None).clicked() {
-            app.put_on(ui, Track::groove());
+            app.take_off();
+            app.put_on(Track::groove());
+            app.run(ui);
         }
         if app.drawing.excerpt.is_some() && item(ui, icons::clear, "No music", "", None).clicked() {
             app.take_off();
@@ -307,6 +313,36 @@ fn buttons(app: &mut App, ui: &mut Ui) {
         }
         label(ui, &format!("Seed {}", app.drawing.seed));
     });
+}
+
+fn files(app: &mut App, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+    let key = |k: &str| format!("{command} {k}");
+    if item(ui, icons::file, "New", &key("N"), None).clicked() {
+        app.clear(ui.ctx());
+    }
+    if item(ui, icons::folder, "Open...", &key("O"), None).clicked() {
+        app.go_to(ui.ctx(), Next::Ask);
+    }
+    if item(ui, icons::export, "Save", &key("S"), None).clicked() {
+        app.save(false);
+    }
+    if item(ui, icons::export, "Save as...", &key("Shift S"), None).clicked() {
+        app.save(true);
+    }
+    let recent = app.files.recent.clone();
+    let mut recent = recent.iter().filter(|p| p.is_file()).peekable();
+    if recent.peek().is_some() {
+        ui.separator();
+    }
+    for path in recent {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let hit = item(ui, icons::file, &name, "", None);
+        if hit.on_hover_text(path.display().to_string()).clicked() {
+            app.go_to(ui.ctx(), Next::Open(path.clone()));
+        }
+    }
 }
 
 fn formats(app: &mut App, ui: &mut Ui) {
