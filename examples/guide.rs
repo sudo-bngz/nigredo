@@ -1,0 +1,575 @@
+//! Builds the user guide, with pictures and films drawn by nigredo itself.
+//! `cargo run --release --example guide -- target/guide`
+//!
+//! The pages are in `guide/pages`. In them, `{{art:name|caption}}` is a picture
+//! made here, `{{shot:name|caption}}` a screenshot from `docs`, and the lists of
+//! tools, modules and presets are written from what the program knows of itself.
+
+use std::collections::BTreeMap;
+use std::f32::consts::{PI, TAU};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use nigredo::export::{Area, Format, Motion, Options};
+use nigredo::geometry::{Point, pt};
+use nigredo::patch::{Family, Group, Kind, PRESETS, Preset};
+use nigredo::track::{Excerpt, Track};
+use nigredo::{Clock, Colour, Drawing, Ink, Mark, Mirror, Patch, Sample, Settings, Tool, export};
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+const PAGES: [(&str, &str); 8] = [
+    ("index", "Start"),
+    ("examples", "Examples"),
+    ("draw", "Draw"),
+    ("patch", "Patch"),
+    ("motion", "Motion"),
+    ("music", "Music"),
+    ("export", "Export"),
+    ("presets", "Presets"),
+];
+
+const TOOLS: [(Tool, &str); 10] = [
+    (Tool::Shape, "f"),
+    (Tool::Speed, "v"),
+    (Tool::Ink, "i"),
+    (Tool::Blot, "b"),
+    (Tool::Shard, "s"),
+    (Tool::Type, "l"),
+    (Tool::Web, "w"),
+    (Tool::Roots, "g"),
+    (Tool::Bristle, "u"),
+    (Tool::Mic, "a"),
+];
+
+const BLACK: Colour = [0, 0, 0];
+
+const NIGHT: Colour = [16, 17, 24];
+const BONE: Colour = [236, 230, 218];
+
+/// A picture or a film of the guide.
+struct Art {
+    drawing: Drawing,
+    /// The sheet, in points.
+    sheet: (f32, f32),
+    /// Pixels for a point.
+    scale: f32,
+    /// How long the film is, in seconds, or `None` for a still picture.
+    film: Option<f32>,
+}
+
+fn art(sheet: (f32, f32), marks: Vec<Mark>) -> Art {
+    let mut drawing = Drawing::with_seed(7);
+    drawing.marks = marks;
+    Art { drawing, sheet, scale: 2.0, film: None }
+}
+
+impl Art {
+    fn seed(mut self, seed: u64) -> Self {
+        self.drawing.seed = seed;
+        self
+    }
+
+    fn paper(mut self, paper: Colour) -> Self {
+        self.drawing.paper = paper;
+        self
+    }
+
+    fn film(mut self, seconds: f32) -> Self {
+        self.film = Some(seconds);
+        self.scale = 1.5;
+        self.drawing.clock = Clock { now: 0.0, length: seconds };
+        self
+    }
+
+    /// Plays this many bars of the groove.
+    fn music(self, groove: &Arc<Track>, bars: f32) -> Self {
+        let mut art = self.film(bars * 240.0 / groove.tempo);
+        art.drawing.excerpt = Some(Excerpt { track: groove.clone(), from: 0.0 });
+        art
+    }
+}
+
+/// A gesture: where the hand is at each moment, from 0 to 1.
+fn gesture(seconds: f32, at: impl Fn(f32) -> Point) -> Vec<Sample> {
+    (0..=140)
+        .map(|i| {
+            let t = i as f32 / 140.0;
+            // The pen lands and lifts softly.
+            let pressure = Some((t * PI).sin().max(0.05).sqrt() * 0.8);
+            // A slow tremolo stands in for the microphone.
+            let sound = (t * 40.0).sin().abs() * (t * PI).sin();
+            Sample { at: at(t), time: t * seconds, pressure, sound }
+        })
+        .collect()
+}
+
+fn bow(centre: Point, size: f32) -> Vec<Sample> {
+    gesture(1.6, |t| {
+        let x = (t * 5.0 - 0.7).sin() * 0.8;
+        pt(centre.x + x * size, centre.y + (1.45 * t - 0.75) * size)
+    })
+}
+
+fn wave(centre: Point, width: f32, height: f32) -> Vec<Sample> {
+    gesture(2.0, |t| {
+        let y = (t * TAU * 1.25).sin() * height;
+        pt(centre.x + (t - 0.5) * width, centre.y + y)
+    })
+}
+
+fn by_hand(settings: Settings, samples: Vec<Sample>, centre: Point) -> Mark {
+    Mark { settings, patch: None, samples, centre }
+}
+
+fn patched(patch: Patch, ink: Colour, samples: Vec<Sample>, centre: Point) -> Mark {
+    let settings = Settings { ink: Ink::Colour(ink), ..Settings::default() };
+    Mark { settings, patch: Some(Arc::new(patch)), samples, centre }
+}
+
+fn preset(name: &str) -> &'static Preset {
+    PRESETS.iter().find(|p| p.name == name).unwrap_or_else(|| panic!("no preset {name}"))
+}
+
+fn slug(name: &str) -> String {
+    name.to_lowercase().replace(' ', "-")
+}
+
+/// These say more on a long line than on a bow.
+const LONG: [&str; 16] = [
+    "Quill",
+    "Barbed wire",
+    "Etching",
+    "Thorns",
+    "Ticker",
+    "Ransom note",
+    "Bad fax",
+    "Fuse",
+    "Snake",
+    "Broken signal",
+    "Needle",
+    "Equalizer",
+    "Speaking letters",
+    "Dropout",
+    "Lava lamp",
+    "Hi-hat dust",
+];
+
+fn preset_art(p: &Preset, groove: &Arc<Track>) -> Art {
+    let c = pt(200.0, 200.0);
+    let samples = if LONG.contains(&p.name) { wave(c, 300.0, 55.0) } else { bow(c, 95.0) };
+    let made = art((400.0, 400.0), vec![patched((p.make)(), BLACK, samples, c)]);
+    match p.family {
+        Family::Music => made.music(groove, 2.0),
+        Family::Motion => made.film(6.0),
+        _ => made,
+    }
+}
+
+fn plain(tool: Tool) -> Settings {
+    Settings { tool, size: 24.0, chaos: 0.4, ..Settings::default() }
+}
+
+fn line(s: Settings) -> Settings {
+    Settings { line: Some(1.6), ..s }
+}
+
+/// The drawing of an affect: what it does, and to which tool.
+fn affect_settings(name: &str) -> Option<Settings> {
+    Some(match name {
+        "mirror" => Settings { mirror: Mirror::LeftRight, ..plain(Tool::Blot) },
+        "kaleidoscope" => Settings { folds: 7, size: 10.0, ..plain(Tool::Ink) },
+        "echo" => Settings { echoes: 6, ..line(plain(Tool::Shape)) },
+        "displace" => Settings { bend: 0.6, ..plain(Tool::Bristle) },
+        "glitch" => Settings { glitch: 0.5, ..plain(Tool::Shape) },
+        "gradient" => Settings { fade: 1.0, ..plain(Tool::Blot) },
+        "color-switcher" => {
+            Settings { drift: 0.8, ink: Ink::Colour([40, 110, 190]), ..plain(Tool::Shard) }
+        }
+        "sound" => Settings { sound: 1.0, size: 30.0, chaos: 0.1, ..plain(Tool::Ink) },
+        _ => return None,
+    })
+}
+
+/// The three steps of the creature.
+fn creature(step: usize) -> Art {
+    let c = pt(200.0, 200.0);
+    let mirrored = |tool, size, chaos| Settings {
+        tool,
+        size,
+        chaos,
+        mirror: Mirror::LeftRight,
+        ..Settings::default()
+    };
+    let arc = |x: f32, y: f32, wide: f32, high: f32, turns: f32| {
+        gesture(1.2, move |t| {
+            let a = t * turns * TAU;
+            pt(x + wide * a.sin(), y + high * (1.0 - a.cos()) / 2.0)
+        })
+    };
+    let mut marks = vec![
+        by_hand(mirrored(Tool::Blot, 30.0, 0.6), arc(185.0, 105.0, 30.0, 170.0, 0.5), c),
+        by_hand(mirrored(Tool::Shape, 16.0, 0.6), arc(185.0, 90.0, 62.0, 90.0, 0.55), c),
+    ];
+    if step > 1 {
+        marks.push(by_hand(
+            mirrored(Tool::Bristle, 26.0, 0.6),
+            gesture(1.0, |t| pt(160.0 - 95.0 * t, 200.0 + 110.0 * t * t - 60.0 * (t * PI).sin())),
+            c,
+        ));
+        marks.push(by_hand(
+            mirrored(Tool::Roots, 12.0, 0.5),
+            gesture(0.8, |t| pt(178.0 - 55.0 * t, 100.0 - 60.0 * (t * PI * 0.6).sin())),
+            c,
+        ));
+    }
+    if step > 2 {
+        let eye = Settings { ink: Ink::Paper, ..mirrored(Tool::Shape, 3.0, 0.1) };
+        marks.push(by_hand(eye, arc(168.0, 132.0, 9.0, 13.0, 1.0), c));
+        let pupil = Settings { ink: Ink::Colour([206, 78, 66]), ..mirrored(Tool::Blot, 3.0, 0.1) };
+        marks.push(by_hand(pupil, gesture(0.1, |t| pt(168.0 + t * 2.0, 139.0)), c));
+    }
+    art((400.0, 400.0), marks).seed(11)
+}
+
+/// The steps of the plant that breathes, as the text builds it.
+fn plant(step: usize) -> Art {
+    use nigredo::patch::Input;
+    let c = pt(200.0, 200.0);
+    let mut p = Patch::default();
+    p.add(Kind::Hand);
+    p.add(Kind::Sheet);
+    let roots = p.insert(Kind::Roots);
+    let set = |p: &mut Patch, id: u32, name: &str, value: f32| {
+        let m = p.module_mut(id).expect("in the patch");
+        let i = m.kind.spec().knobs.iter().position(|k| k.name == name).expect("a knob");
+        m.knobs[i] = m.kind.spec().knobs[i].position(value);
+    };
+    set(&mut p, roots, "Size", 14.0);
+    if step > 1 {
+        let lfo = p.add(Kind::Lfo);
+        p.module_mut(lfo).expect("in the patch").switches[1] = 2;
+        set(&mut p, lfo, "Rate", 1.2);
+        p.connect((lfo, 0), (roots, Input::Knob(0)), 0.25);
+        if step > 2 {
+            let colour = p.insert(Kind::Colour);
+            set(&mut p, colour, "Hue", 150.0);
+            p.connect((lfo, 0), (colour, Input::Knob(0)), 0.12);
+            p.insert(Kind::Kaleidoscope);
+        }
+    }
+    let samples = if step > 2 { bow(c, 95.0) } else { wave(c, 260.0, 45.0) };
+    let made = art((400.0, 400.0), vec![patched(p, BLACK, samples, c)]);
+    if step > 1 { made.film(6.0) } else { made }
+}
+
+fn clip(groove: &Arc<Track>, step: usize) -> Art {
+    let c = pt(180.0, 320.0);
+    let put = |name: &str, ink, samples| patched((preset(name).make)(), ink, samples, c);
+    let mut marks = vec![put("Vinyl", BONE, bow(c, 105.0))];
+    if step > 1 {
+        marks.insert(0, put("Club lights", BONE, bow(c, 150.0)));
+    }
+    if step > 2 {
+        marks.push(put("Hi-hat dust", BONE, wave(pt(180.0, 560.0), 300.0, 30.0)));
+        marks.push(put("Needle", BONE, wave(pt(180.0, 90.0), 300.0, 24.0)));
+    }
+    art((360.0, 640.0), marks).paper(NIGHT).music(groove, if step > 2 { 4.0 } else { 2.0 })
+}
+
+fn sleeve() -> Art {
+    let c = pt(310.0, 310.0);
+    let put = |name: &str, ink, samples| patched((preset(name).make)(), ink, samples, c);
+    let marks = vec![
+        put("Cathedral", BONE, bow(pt(310.0, 300.0), 190.0)),
+        put("Rosette", [206, 78, 66], bow(pt(320.0, 310.0), 120.0)),
+        put("Spirograph", BONE, bow(pt(340.0, 310.0), 200.0)),
+    ];
+    art((620.0, 620.0), marks).paper(NIGHT).seed(3)
+}
+
+fn hero(groove: &Arc<Track>) -> Art {
+    let c = pt(600.0, 230.0);
+    let put = |name: &str, samples| patched((preset(name).make)(), BLACK, samples, c);
+    let marks = vec![
+        put("Subwoofer", wave(pt(600.0, 230.0), 900.0, 70.0)),
+        put("Fuse", wave(pt(600.0, 235.0), 1020.0, 60.0)),
+        put("Four on the floor", wave(pt(600.0, 230.0), 700.0, 90.0)),
+    ];
+    let mut art = art((1200.0, 460.0), marks).music(groove, 2.0);
+    art.scale = 1.4;
+    art
+}
+
+fn make(name: &str, groove: &Arc<Track>) -> Option<Art> {
+    if let Some(p) = PRESETS.iter().find(|p| name == format!("preset-{}", slug(p.name))) {
+        return Some(preset_art(p, groove));
+    }
+    let c = pt(150.0, 150.0);
+    if let Some(tool) = name.strip_prefix("tool-") {
+        let (tool, _) = TOOLS.into_iter().find(|(t, _)| slug(t.kind().spec().name) == tool)?;
+        let settings = match tool {
+            Tool::Speed | Tool::Mic => line(plain(tool)),
+            _ => plain(tool),
+        };
+        return Some(art((300.0, 300.0), vec![by_hand(settings, bow(c, 100.0), c)]));
+    }
+    if let Some(affect) = name.strip_prefix("affect-") {
+        let settings = affect_settings(affect)?;
+        let samples = if settings.folds > 1 { bow(pt(170.0, 150.0), 60.0) } else { bow(c, 95.0) };
+        return Some(art((300.0, 300.0), vec![by_hand(settings, samples, c)]));
+    }
+    Some(match name {
+        "hero" => hero(groove),
+        "creature-1" => creature(1),
+        "creature-2" => creature(2),
+        "creature-3" => creature(3),
+        "plant-1" => plant(1),
+        "plant-2" => plant(2),
+        "plant-3" => plant(3),
+        "clip-1" => clip(groove, 1),
+        "clip-2" => clip(groove, 2),
+        "clip-3" => clip(groove, 3),
+        "sleeve" => sleeve(),
+        _ => return None,
+    })
+}
+
+/// Writes the files of a picture: a still one, and the film if it moves.
+fn render(name: &str, art: &Art, out: &Path) -> Result<(), Failure> {
+    let even = |v: f32| (v / 2.0).round() as u32 * 2;
+    let (width, height) = (even(art.sheet.0 * art.scale), even(art.sheet.1 * art.scale));
+    let source = export::area(&art.drawing, art.sheet, Area::Sheet);
+    let save = |options: &Options, extension: &str| -> Result<(), Failure> {
+        let bytes = export::encode(&art.drawing, source, options, &mut |_| true)
+            .map_err(|e| format!("{name}: {e:?}"))?;
+        Ok(fs::write(out.join(format!("{name}.{extension}")), bytes)?)
+    };
+    let base = Options { width, height, ..Options::default() };
+    save(&Options { format: Format::WebP, quality: 88, ..base.clone() }, "webp")?;
+    if let Some(seconds) = art.film {
+        let motion = Motion::Loop { seconds, rate: 30 };
+        save(&Options { format: Format::Mp4, quality: 74, motion, ..base }, "mp4")?;
+    }
+    Ok(())
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+fn figure(name: &str, caption: &str, art: &Art) -> String {
+    let (w, h) = art.sheet;
+    let alt = escape(caption);
+    let media = if art.film.is_some() {
+        // Without a sound button there would be no way to hear it.
+        let sound = art.drawing.excerpt.is_some();
+        let button = if sound { "<button type=\"button\">Play the sound</button>" } else { "" };
+        format!(
+            "<div class=\"film\"><video src=\"art/{name}.mp4\" poster=\"art/{name}.webp\" \
+             width=\"{w}\" height=\"{h}\" loop muted playsinline preload=\"none\" \
+             aria-label=\"{alt}\"></video>{button}</div>"
+        )
+    } else {
+        format!(
+            "<img src=\"art/{name}.webp\" width=\"{w}\" height=\"{h}\" alt=\"{alt}\" \
+             loading=\"lazy\">"
+        )
+    };
+    let caption = if caption.is_empty() {
+        String::new()
+    } else {
+        format!("<figcaption>{caption}</figcaption>")
+    };
+    format!("<figure>{media}{caption}</figure>")
+}
+
+fn number(v: f32) -> String {
+    let text = format!("{v:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// What every module has on its panel, as a table.
+fn modules(group: Group) -> String {
+    let mut html = String::from(
+        "<div class=\"wide\"><table><thead><tr><th>Module</th><th>Knobs</th><th>Switches</th>\
+         <th>Outputs</th></tr></thead><tbody>",
+    );
+    for kind in Kind::ALL.into_iter().filter(|k| k.spec().group == group) {
+        let spec = kind.spec();
+        let knobs: Vec<String> = spec
+            .knobs
+            .iter()
+            .map(|k| {
+                let range = format!("{}&nbsp;to&nbsp;{}", number(k.low), number(k.high));
+                let jack =
+                    if k.jack { "<i class=\"jack\" title=\"takes a cable\"></i>" } else { "" };
+                format!("<span class=\"knob\">{jack}{} <small>{range}</small></span>", k.name)
+            })
+            .collect();
+        let switches: Vec<String> = spec.switches.iter().map(|s| s.options.join(", ")).collect();
+        let outputs: Vec<&str> = spec.outputs.iter().map(|p| p.name).collect();
+        let _ = write!(
+            html,
+            "<tr><th scope=\"row\">{}<small>{}</small></th><td>{}</td><td>{}</td><td>{}</td></tr>",
+            spec.name,
+            spec.about,
+            knobs.join(" "),
+            switches.join("<br>"),
+            outputs.join(", "),
+        );
+    }
+    html + "</tbody></table></div>"
+}
+
+struct Guide {
+    groove: Arc<Track>,
+    arts: BTreeMap<String, Art>,
+}
+
+impl Guide {
+    fn art(&mut self, name: &str, caption: &str) -> Result<String, Failure> {
+        let art = make(name, &self.groove).ok_or_else(|| format!("no art called {name}"))?;
+        let html = figure(name, caption, &art);
+        self.arts.insert(name.to_owned(), art);
+        Ok(html)
+    }
+
+    fn fill(&mut self, tag: &str) -> Result<String, Failure> {
+        let (what, rest) = tag.split_once(':').unwrap_or((tag, ""));
+        let (name, caption) = rest.split_once('|').unwrap_or((rest, ""));
+        match what {
+            "art" => self.art(name, caption),
+            "shot" => Ok(format!(
+                "<figure class=\"wide\"><img src=\"shots/{name}.png\" width=\"1200\" height=\"800\" \
+                 alt=\"{}\" loading=\"lazy\"><figcaption>{caption}</figcaption></figure>",
+                escape(caption)
+            )),
+            "tools" => {
+                let mut html = String::from("<div class=\"grid\">");
+                for (tool, key) in TOOLS {
+                    let spec = tool.kind().spec();
+                    let caption =
+                        format!("<b>{}</b> <kbd>{key}</kbd><br>{}", spec.name, spec.about);
+                    html += &self.art(&format!("tool-{}", slug(spec.name)), &caption)?;
+                }
+                Ok(html + "</div>")
+            }
+            "affects" => {
+                let mut html = String::from("<div class=\"grid\">");
+                for (kind, key) in [
+                    (Kind::Mirror, "m"),
+                    (Kind::Kaleidoscope, "k"),
+                    (Kind::Echo, "p"),
+                    (Kind::Displace, "j"),
+                    (Kind::Glitch, "q"),
+                    (Kind::Gradient, "y"),
+                    (Kind::Switcher, "c"),
+                    (Kind::Sound, "n"),
+                ] {
+                    let spec = kind.spec();
+                    let caption =
+                        format!("<b>{}</b> <kbd>{key}</kbd><br>{}", spec.name, spec.about);
+                    html += &self.art(&format!("affect-{}", slug(spec.name)), &caption)?;
+                }
+                Ok(html + "</div>")
+            }
+            "modules" => match name {
+                "control" => Ok(modules(Group::Control)),
+                "affect" => Ok(modules(Group::Affect)),
+                "create" => Ok(modules(Group::Create)),
+                _ => Err(format!("no group called {name}").into()),
+            },
+            "count" => Ok(PRESETS.len().to_string()),
+            "gallery" => {
+                let mut html = String::new();
+                for family in Family::ALL {
+                    let id = slug(family.name());
+                    let _ =
+                        write!(html, "<h2 id=\"{id}\">{}</h2><div class=\"grid\">", family.name());
+                    for p in PRESETS.iter().filter(|p| p.family == family) {
+                        let caption = format!("<b>{}</b><br>{}", p.name, p.about);
+                        html += &self.art(&format!("preset-{}", slug(p.name)), &caption)?;
+                    }
+                    html += "</div>";
+                }
+                Ok(html)
+            }
+            _ => Err(format!("unknown tag {tag}").into()),
+        }
+    }
+
+    fn page(&mut self, id: &str) -> Result<String, Failure> {
+        let text = fs::read_to_string(format!("guide/pages/{id}.html"))?;
+        // The first line is the title, the second what the page is about.
+        let (title, rest) = text.split_once('\n').ok_or("a page without a title")?;
+        let (about, mut body) = rest.split_once('\n').ok_or("a page without a description")?;
+        let mut html = String::new();
+        while let Some((before, after)) = body.split_once("{{") {
+            let (tag, after) = after.split_once("}}").ok_or("a tag that does not end")?;
+            html += before;
+            html += &self.fill(tag)?;
+            body = after;
+        }
+        html += body;
+        let mut nav = String::new();
+        for (page, name) in PAGES {
+            let here = if page == id { " aria-current=\"page\"" } else { "" };
+            let _ = write!(nav, "<a href=\"{page}.html\"{here}><i></i>{name}</a>");
+        }
+        let place = PAGES.iter().position(|(p, _)| *p == id).unwrap_or(0);
+        let next = PAGES.get(place + 1).map_or(String::new(), |(page, name)| {
+            format!("<p class=\"next\">Next: <a href=\"{page}.html\">{name}</a></p>")
+        });
+        let frame = fs::read_to_string("guide/frame.html")?;
+        Ok(frame
+            .replace("{title}", title)
+            .replace("{about}", &escape(about))
+            .replace("{nav}", &nav)
+            .replace("{next}", &next)
+            .replace("{body}", &html))
+    }
+}
+
+fn main() -> Result<(), Failure> {
+    let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "target/guide".into()));
+    for folder in ["art", "shots"] {
+        fs::create_dir_all(out.join(folder))?;
+    }
+    let mut guide = Guide { groove: Arc::new(Track::groove()), arts: BTreeMap::new() };
+    for (id, _) in PAGES {
+        fs::write(out.join(format!("{id}.html")), guide.page(id)?)?;
+    }
+    for file in ["style.css", "guide.js", "ubuntu-font-licence.txt"] {
+        fs::copy(format!("guide/{file}"), out.join(file))?;
+    }
+    fs::write(out.join("ubuntu-light.ttf"), epaint_default_fonts::UBUNTU_LIGHT)?;
+    for entry in fs::read_dir("docs")? {
+        let path = entry?.path();
+        if let (Some(name), Some("png")) =
+            (path.file_name(), path.extension().and_then(|e| e.to_str()))
+        {
+            fs::copy(&path, out.join("shots").join(name))?;
+        }
+    }
+    // Each picture takes a core, and the films take some seconds.
+    let count = guide.arts.len();
+    let queue = Mutex::new(guide.arts.into_iter());
+    let folder = out.join("art");
+    let workers = std::thread::available_parallelism().map_or(2, usize::from);
+    std::thread::scope(|scope| {
+        let work = || -> Result<(), Failure> {
+            loop {
+                let next = queue.lock().map_err(|_| "another picture failed")?.next();
+                let Some((name, art)) = next else { return Ok(()) };
+                render(&name, &art, &folder)?;
+            }
+        };
+        let hands: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        hands.into_iter().try_for_each(|h| h.join().map_err(|_| "a picture could not be drawn")?)
+    })?;
+    println!("{} pages and {count} pictures in {}", PAGES.len(), out.display());
+    Ok(())
+}

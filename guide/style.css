@@ -1,0 +1,190 @@
+/* The page is a sheet, and its navigation is the toolbar of the program: same
+   greys, same typeface, and the colors of its cables. */
+
+@font-face {
+  font-family: "Ubuntu Light";
+  src: url("ubuntu-light.ttf") format("truetype");
+  font-display: swap;
+}
+
+:root {
+  --sheet: #ffffff;
+  --text: #181818;
+  --soft: #636363;
+  --edge: #8c8c8c;
+  --rack: #2c2c2f;
+  --panel: #e1e2dd;
+  --gesture: #deaa30;
+  --ink: #b8402f;
+  --control: #256fa8;
+  --measure: 38rem;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  background: var(--sheet);
+  color: var(--text);
+  font: 1.125rem/1.6 "Ubuntu Light", Ubuntu, sans-serif;
+  font-synthesis: none;
+}
+
+a { color: var(--control); text-underline-offset: 0.18em; }
+:focus-visible { outline: 3px solid var(--control); outline-offset: 3px; }
+
+.skip { position: absolute; left: -99rem; }
+.skip:focus { left: 1rem; top: 1rem; z-index: 3; background: var(--sheet); padding: 0.5rem; }
+
+/* The toolbar */
+
+header {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 2.5rem;
+  padding: 0.75rem max(1.5rem, calc(50vw - 36rem));
+  background: linear-gradient(#eeeeee, #cccccc);
+  border-bottom: 1px solid var(--edge);
+}
+
+header a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 0.95rem;
+  line-height: 1.2;
+}
+
+header nav { display: flex; flex-wrap: wrap; gap: 0.75rem 1.9rem; }
+header a:hover { text-decoration: underline; }
+
+/* A jack */
+header i {
+  width: 1.05rem;
+  height: 1.05rem;
+  border: 3px solid var(--edge);
+  border-radius: 50%;
+  background: #1c1c1e;
+}
+header .name { font-size: 1.15rem; }
+header .name i, header [aria-current] i { border-color: var(--gesture); }
+
+.cable {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2;
+}
+.cable path { fill: none; stroke-linecap: round; }
+.cable path:first-child { stroke: rgb(0 0 0 / 0.16); stroke-width: 6; }
+.cable path:last-child { stroke: var(--gesture); stroke-width: 4; }
+
+/* The sheet */
+
+main { padding: 4.5rem max(1.5rem, calc(50vw - 36rem)) 3rem; }
+main > *, main section > * { max-width: var(--measure); }
+main > .wide, main > .grid, main > .steps, main > .hero, main > .pair { max-width: 72rem; }
+
+h1 { margin: 0 0 1rem; font-size: clamp(2.4rem, 6vw, 4rem); line-height: 1.08; font-weight: 400; letter-spacing: -0.02em; text-wrap: balance; }
+h2 { margin: 4rem 0 0.75rem; font-size: 1.95rem; line-height: 1.2; font-weight: 400; letter-spacing: -0.01em; }
+h3 { margin: 2.25rem 0 0.4rem; font-size: 1.3rem; line-height: 1.3; font-weight: 400; }
+p, ul, ol { margin: 0 0 1.1rem; }
+ul, ol { padding-left: 1.3rem; }
+li { margin-bottom: 0.45rem; }
+.lead { font-size: 1.4rem; line-height: 1.45; }
+
+/* What is written in the program looks as it does there. */
+b, kbd {
+  font: inherit;
+  padding: 0.04em 0.38em;
+  border-radius: 4px;
+  background: #ececec;
+  white-space: nowrap;
+}
+kbd { border: 1px solid #b9b9b9; border-bottom-width: 2px; background: var(--sheet); font-size: 0.88em; }
+figcaption b { padding: 0; background: none; font-size: 1.1rem; }
+
+pre {
+  overflow-x: auto;
+  padding: 1rem 1.25rem;
+  background: var(--rack);
+  color: #ebebeb;
+  font: 0.95rem/1.6 Hack, Menlo, Consolas, monospace;
+  border-radius: 4px;
+}
+code { font: 0.9em Hack, Menlo, Consolas, monospace; }
+
+figure { margin: 0 0 1.5rem; }
+figure img, figure video { display: block; width: 100%; height: auto; }
+figcaption { margin-top: 0.6rem; color: var(--soft); font-size: 1rem; line-height: 1.45; }
+figure.wide { margin: 2rem 0; }
+figure.wide img { border: 1px solid var(--edge); }
+
+.film { position: relative; }
+.film button {
+  position: absolute;
+  right: 0.6rem;
+  bottom: 0.6rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: linear-gradient(#ffffff, #e2e2e2);
+  color: var(--text);
+  font: 0.95rem/1.3 "Ubuntu Light", Ubuntu, sans-serif;
+  cursor: pointer;
+}
+.film button[aria-pressed="true"] { background: #687688; color: #ffffff; }
+
+.hero { margin: 0 0 2.5rem; }
+.hero figure { margin: 0; }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr)); gap: 1.5rem 2rem; margin: 1.5rem 0 2rem; }
+.grid figure { margin: 0; }
+
+/* The steps of an example, each beside its result. */
+.steps { list-style: none; padding: 0; margin: 1.5rem 0 0; }
+.steps > li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 24rem); gap: 1.5rem 4rem; align-items: center; padding: 1.75rem 0; border-top: 1px solid #d5d5d5; margin: 0; }
+.steps figure { margin: 0; }
+.steps > li > div { max-width: var(--measure); }
+.steps p:last-child { margin-bottom: 0; }
+.steps .tall { max-width: 15rem; justify-self: center; }
+
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; margin: 1rem 0 1.5rem; font-size: 1rem; line-height: 1.45; }
+th, td { padding: 0.65rem 1rem 0.65rem 0; border-bottom: 1px solid #d5d5d5; text-align: left; vertical-align: top; font-weight: 400; }
+thead th { color: var(--soft); border-bottom-color: var(--edge); }
+th small { display: block; color: var(--soft); font-size: 0.92rem; }
+td small { color: var(--soft); font-size: 0.92rem; }
+.knob { display: inline-block; margin-right: 1.1rem; }
+.jack { display: inline-block; width: 0.72em; height: 0.72em; margin-right: 0.3em; border: 2px solid var(--control); border-radius: 50%; background: var(--text); }
+
+.next { margin-top: 4rem; font-size: 1.4rem; }
+
+footer { padding: 1.5rem max(1.5rem, calc(50vw - 36rem)); background: var(--rack); color: #cfcfcf; font-size: 1rem; }
+footer p { margin: 0; }
+footer a { color: #ffffff; }
+
+@media (max-width: 52rem) {
+  body { font-size: 1.0625rem; }
+  header { gap: 1.5rem; align-items: flex-start; padding-inline: 1rem; }
+  header nav { gap: 0.75rem 1.2rem; }
+  main { padding: 3rem 1rem 2rem; }
+  .cable { display: none; }
+  .steps > li { grid-template-columns: 1fr; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 1.25rem; }
+  .film button { position: static; margin-top: 0.4rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}

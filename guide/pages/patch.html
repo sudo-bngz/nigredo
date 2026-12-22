@@ -1,0 +1,48 @@
+Patch
+How to build your own instrument with modules and cables, and what every module does.
+<h1>Patch</h1>
+<p class="lead">Press <kbd>space</kbd>. The rack opens with what the toolbar was doing, as modules. Rewire it as you would a modular synth.</p>
+{{shot:patch|An LFO turns the size of the roots and the hue of their color.}}
+
+<h2 id="signals">Three signals</h2>
+<ul>
+<li><b>Gesture</b>, in yellow, is the trail of your hand. It goes into the tools.</li>
+<li><b>Ink</b>, in red, is what the tools make. It goes through the affects, then into the sheet.</li>
+<li><b>Control</b>, in the other colors, is a number that turns a knob, like a control voltage.</li>
+</ul>
+<p>A control is read at every moment of the stroke. That is why an LFO on the size of a tool makes it swell along the line, even when nothing plays.</p>
+
+<h2 id="cables">Cables and knobs</h2>
+<ul>
+<li>Drag from jack to jack to plug a cable. You can also drop it on a module.</li>
+<li>Drag a plugged end away to unplug it, or double-click it.</li>
+<li>Beside a plugged jack, a small knob sets how much the cable turns the big one, in either direction.</li>
+<li>Drag a knob up and down. Hold <kbd>shift</kbd> for small moves. Double-click it to put it back.</li>
+<li>Drag a title to move a module. Its light switches it off.</li>
+<li><kbd>cmd</kbd> or <kbd>ctrl</kbd> <kbd>z</kbd> undoes the last change.</li>
+</ul>
+<p>Modules from <b>+ Module</b>, from the toolbar or from their key arrive already plugged into the chain. A second tool brings a mixer. Controls wait for you to plug them.</p>
+
+<h2 id="wet">The last mark follows</h2>
+<p>While the rack is open, your last mark follows every knob and every cable. Draw another one, and the one before keeps the patch it had. This is how one drawing can hold many instruments.</p>
+<p>The patch goes on drawing after you close the rack, until you choose a tool in the toolbar. <b>Save</b> keeps it as a <code>.patch</code> file.</p>
+
+<h2 id="clocks">Clocks</h2>
+<p>LFO, Sequencer and Chance each have a clock:</p>
+<ul>
+<li><b>Time</b> never stops, from one stroke to the next.</li>
+<li><b>Stroke</b> starts again with each mark.</li>
+<li><b>Length</b> follows the distance drawn, however fast your hand was.</li>
+<li><b>Together</b> gives the same value to the whole mark, so that it beats as one. It needs the film to <a href="motion.html">play</a>.</li>
+</ul>
+
+<h2 id="controls">Control modules</h2>
+<p>A knob marked with a jack takes a cable.</p>
+{{modules:control}}
+<p>The hand is a source too: plug its <b>Weight</b> or its <b>Speed</b> into any knob.</p>
+
+<h2 id="affects">Affect modules</h2>
+{{modules:affect}}
+
+<h2 id="create">Create modules</h2>
+{{modules:create}}
