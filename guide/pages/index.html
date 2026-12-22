@@ -1,0 +1,29 @@
+Start
+Nigredo is a drawing instrument: sketch strange shapes, patch them like a modular synth, and make them move to music.
+<h1>Draw first, understand later</h1>
+<p class="lead">Nigredo is an instrument for the first minutes of an idea. Your hand makes a gesture, the program makes something stranger of it, and you keep what looks back at you.</p>
+<div class="hero">{{art:hero|}}</div>
+<p>It also works like a modular synth. A gesture goes in, ink comes out, and in between there are cables: an LFO can swell a root, and the kick of a track can shake a whole drawing. What you patch can be exported as a picture, or as a video with its music.</p>
+
+<h2 id="install">Install it</h2>
+<p>Nigredo is built from its source, with <a href="https://rustup.rs">Rust</a>. It runs on macOS and Linux.</p>
+<pre>git clone https://github.com/sudo-bngz/nigredo
+cd nigredo
+cargo run --release</pre>
+<p>Videos, and tracks of your own, need <a href="https://ffmpeg.org">ffmpeg</a>. On a Mac:</p>
+<pre>brew install ffmpeg</pre>
+<p>On Debian and Ubuntu, install the audio headers too, before building:</p>
+<pre>sudo apt install ffmpeg libasound2-dev</pre>
+
+<h2 id="first">Your first five minutes</h2>
+<ol>
+<li>Draw anything. The first tool makes solid shapes out of your gesture.</li>
+<li>Press <kbd>m</kbd> for a mirror and draw again. Faces and insects will appear by themselves.</li>
+<li>Press <kbd>b</kbd> for stains, <kbd>g</kbd> for roots, <kbd>u</kbd> for a dry brush.</li>
+<li>Press <kbd>r</kbd>. The gestures stay, but chance plays them again differently.</li>
+<li>Press <kbd>space</kbd>, open <b>Presets</b>, take <b>Jellyfish</b> and draw one short curve.</li>
+<li>Press <kbd>e</kbd> to export what you see.</li>
+</ol>
+{{shot:window|The toolbar has the tools, the affects, the patch, the music and the export. The strip under it has the options of what is active.}}
+<p>There is no undo for marks, on purpose: nothing here is precious. Clear the sheet with <kbd>cmd</kbd> <kbd>n</kbd> (<kbd>ctrl</kbd> <kbd>n</kbd> on Linux) and start again.</p>
+<p><a href="examples.html">The examples</a> go further, one step at a time.</p>
