@@ -7,31 +7,88 @@ use svg2pdf::usvg;
 use super::{Error, Options};
 use crate::drawing::Drawing;
 use crate::geometry::Step;
-use crate::mark::Colour;
+use crate::layer::{Blend, Placed};
+use crate::mark::{Colour, Ink, Shape};
 use crate::render::View;
 
-/// Paper ink stays the colour of the paper on a transparent ground: outlines
-/// have no simple way to erase one another.
+/// Each layer is a group with its name, its opacity and its blend mode.
 pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
     let (x, y) = (view.origin.x, view.origin.y);
     let (w, h) = (o.width as f32 / view.scale, o.height as f32 / view.scale);
+    let area = format!("x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\"");
     let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" \
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+         xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" \
+         width=\"{}\" height=\"{}\" \
          viewBox=\"{x} {y} {w} {h}\">\n<desc>nigredo, seed {}</desc>\n",
         o.width, o.height, drawing.seed
     );
     if let Some(paper) = view.paper {
         // Writing to a String cannot fail.
-        let _ = writeln!(
+        let _ = writeln!(out, "<rect {area} fill=\"{}\"/>", hex(paper));
+    }
+    let mut pen = Pen::default();
+    for (i, layer) in drawing.visible().enumerate() {
+        // On paper alone, paper ink is only a colour. Elsewhere it has to open
+        // the layer, which takes masks.
+        let covers = i == 0 && layer.is_plain() && view.paper.is_some();
+        let mut body = String::new();
+        for marks in layer.marks.chunk_by(|a, b| erases(a) == erases(b)) {
+            let shapes =
+                || marks.iter().flat_map(|p| p.mark.expand_at(drawing.scene(drawing.clock), p.id));
+            if covers || !erases(&marks[0]) {
+                for shape in shapes() {
+                    pen.draw(&mut body, &shape, &hex(shape.ink.on(drawing.paper)));
+                }
+                continue;
+            }
+            pen.count += 1;
+            let mask = pen.count;
+            let mut opened = format!(
+                "<mask id=\"m{mask}\" maskUnits=\"userSpaceOnUse\" {area}>\
+                 <rect {area} fill=\"#ffffff\"/>\n"
+            );
+            for shape in shapes() {
+                pen.draw(&mut opened, &shape, "#000000");
+            }
+            body = format!("{opened}</mask>\n<g mask=\"url(#m{mask})\">\n{body}</g>\n");
+        }
+        let name = layer.name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+        let mut look = String::new();
+        if layer.opacity < 1.0 {
+            let _ = write!(look, " opacity=\"{:.2}\"", layer.opacity);
+        }
+        if layer.blend != Blend::Normal {
+            let mode = layer.blend.name().to_lowercase();
+            let _ = write!(look, " style=\"mix-blend-mode:{mode}\"");
+        }
+        let _ = write!(
             out,
-            "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"{}\"/>",
-            hex(paper)
+            "<g id=\"layer{}\" inkscape:groupmode=\"layer\" inkscape:label=\"{name}\"{look}>\n\
+             {body}</g>\n",
+            i + 1
         );
     }
-    for (id, shape) in drawing.shapes().enumerate() {
-        let solid = hex(shape.ink.on(drawing.paper));
+    out.push_str("</svg>\n");
+    out
+}
+
+fn erases(p: &Placed) -> bool {
+    p.mark.settings.ink == Ink::Paper
+}
+
+/// Gives a number to what others refer to.
+#[derive(Default)]
+struct Pen {
+    count: usize,
+}
+
+impl Pen {
+    fn draw(&mut self, out: &mut String, shape: &Shape, solid: &str) {
         let colour = match shape.fade {
             Some(f) => {
+                self.count += 1;
+                let id = self.count;
                 let _ = writeln!(
                     out,
                     "<linearGradient id=\"f{id}\" gradientUnits=\"userSpaceOnUse\" \
@@ -43,7 +100,7 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
                 );
                 format!("url(#f{id})")
             }
-            None => solid,
+            None => solid.to_owned(),
         };
         out.push_str("<path d=\"");
         for step in shape.contours.iter().flat_map(|c| c.steps()) {
@@ -67,8 +124,6 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
         }
         out.push_str("/>\n");
     }
-    out.push_str("</svg>\n");
-    out
 }
 
 fn hex([r, g, b]: Colour) -> String {

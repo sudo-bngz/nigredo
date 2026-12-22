@@ -47,7 +47,7 @@ impl Sheet {
     pub fn around(&self, centre: Point, drawing: &Drawing) -> Bounds {
         let ratio = self.width as f32 / self.height as f32;
         let mut half = (POINTS / ratio).sqrt() / 2.0;
-        for at in drawing.marks.iter().flat_map(|m| &m.samples).map(|s| s.at) {
+        for at in drawing.placed().flat_map(|p| &p.mark.samples).map(|s| s.at) {
             let (x, y) = ((at.x - centre.x).abs(), (at.y - centre.y).abs());
             half = half.max(y * 1.06).max(x * 1.06 / ratio);
         }
@@ -136,7 +136,7 @@ mod tests {
                 let at = |x| Sample { at: pt(x, 700.0), time: 0.0, pressure: None, sound: 0.0 };
                 let samples = vec![at(20.0), at(1100.0)];
                 let settings = Settings::default();
-                drawing.marks.push(Mark { settings, patch: None, samples, centre: centre_was });
+                drawing.draw(Mark { settings, patch: None, samples, centre: centre_was });
             }
             for sheet in SHEETS {
                 let place = sheet.around(centre_was, &drawing);
@@ -147,7 +147,7 @@ mod tests {
                 let pixels = size(place) * unit;
                 assert_eq!(pixels.x.round() as u32, sheet.width, "{sheet:?}");
                 assert_eq!(pixels.y.round() as u32, sheet.height, "{sheet:?}");
-                for at in drawing.marks.iter().flat_map(|m| &m.samples).map(|s| s.at) {
+                for at in drawing.placed().flat_map(|p| &p.mark.samples).map(|s| s.at) {
                     assert!(at.x > place.x0 && at.x < place.x1, "{sheet:?} cuts the drawing");
                     assert!(at.y > place.y0 && at.y < place.y1, "{sheet:?} cuts the drawing");
                 }

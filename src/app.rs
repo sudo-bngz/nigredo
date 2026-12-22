@@ -9,15 +9,16 @@ use nigredo::geometry::{Bounds, Station, pt};
 use nigredo::patch::{Family, Kind, Preset};
 use nigredo::render::View;
 use nigredo::track::{Excerpt, Track};
-use nigredo::{Clock, Colour, Drawing, Ink, Mark, Patch, Sample, Settings, Shape, Tool};
+use nigredo::{Clock, Colour, Drawing, Ink, Layer, Mark, Patch, Sample, Settings, Shape, Tool};
 
 use crate::ear::Ear;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
+use crate::layers::{self, History, Moment, Panel, last_mark};
 use crate::music::{Music, OUTLINE};
 use crate::projector::Projector;
 use crate::rack::{Live, Rack};
 use crate::sheet::{self, Sheet};
-use crate::surface::Surface;
+use crate::surface::{Plates, Surface};
 use crate::toolbar::Affect;
 use crate::{tablet, toolbar};
 
@@ -44,7 +45,8 @@ z            guides: center, thirds, zones that Instagram covers
 tab          hide the toolbar
 h            this help
 
-there is no undo, except for cables";
+cmd/ctrl z   undo, and shift to redo (cables in the rack)
+cmd/ctrl l   layers, and shift n for a new one";
 
 /// What plays on the sheet.
 pub struct Film {
@@ -70,6 +72,11 @@ pub struct App {
     /// The mark under the hand.
     wet: Option<Mark>,
     surface: Option<Surface>,
+    plates: Plates,
+    pub panel: Panel,
+    history: History,
+    /// The opacity of the layer is being dragged.
+    fading: bool,
     /// Where the sheet lies in the window.
     canvas: Rect,
     /// The whole space around it.
@@ -136,6 +143,10 @@ impl App {
             blind: false,
             wet: None,
             surface: None,
+            plates: Plates::default(),
+            panel: Panel::default(),
+            history: History::default(),
+            fading: false,
             canvas: Rect::NOTHING,
             table: Rect::NOTHING,
             place: Bounds { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 },
@@ -168,8 +179,26 @@ impl App {
 
     fn keys(&mut self, ui: &Ui) {
         // An open menu, such as the colour picker, may be taking text.
-        if Popup::is_any_open(ui.ctx()) {
+        if Popup::is_any_open(ui.ctx()) || self.panel.types() {
             return;
+        }
+        // Before the letters, which would take them.
+        let both = Modifiers::COMMAND | Modifiers::SHIFT;
+        if ui.input_mut(|i| i.consume_key(both, Key::N)) && self.wet.is_none() {
+            self.settle();
+            self.remember();
+            self.add_layer();
+            self.panel.open = true;
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+            self.panel.open = !self.panel.open;
+        }
+        if !self.rack_open {
+            if ui.input_mut(|i| i.consume_key(both, Key::Z)) {
+                self.undo(false);
+            } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+                self.undo(true);
+            }
         }
         // Letters and arrows only: digits and brackets move between layouts.
         let hit = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -297,6 +326,7 @@ impl App {
     /// Back to the still drawing.
     pub fn stop_film(&mut self) {
         self.music.rest();
+        self.plates.clear();
         self.film = None;
         self.drawing.clock.now = 0.0;
     }
@@ -333,6 +363,8 @@ impl App {
     }
 
     pub fn take_off(&mut self) {
+        self.plates.clear();
+        self.surface = None;
         self.drawing.excerpt = None;
         self.music.rest();
         self.length = (self.length * 2.0).round().clamp(2.0, 120.0) / 2.0;
@@ -457,7 +489,8 @@ impl App {
             Some(patch) => *patch == self.patch,
             None => Patch::from_settings(&m.settings) == *self.patch,
         };
-        self.pending = self.drawing.marks.last().is_some_and(own);
+        self.pending =
+            self.drawing.layers[self.drawing.active].marks.last().is_some_and(|p| own(&p.mark));
         if self.pending {
             // It has to be wet again.
             self.surface = None;
@@ -479,7 +512,7 @@ impl App {
         if !self.pending {
             return;
         }
-        if let Some(last) = self.drawing.marks.last_mut() {
+        if let Some(last) = last_mark(&mut self.drawing) {
             last.patch = Some(self.patch.clone());
         }
         self.changed();
@@ -493,15 +526,13 @@ impl App {
     }
 
     fn last_shapes(&self) -> Vec<Shape> {
-        let marks = &self.drawing.marks;
-        let clock = self.drawing.clock;
-        marks
-            .last()
-            .map_or_else(Vec::new, |m| m.expand_at(self.drawing.scene(clock), marks.len() - 1))
+        let last = self.drawing.layers[self.drawing.active].marks.last();
+        let scene = self.drawing.scene(self.drawing.clock);
+        last.map_or_else(Vec::new, |p| p.mark.expand_at(scene, p.id))
     }
 
     /// Lets the last mark dry: it no longer follows the patch.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         if std::mem::take(&mut self.pending) && self.film.is_none() {
             let shapes = self.last_shapes();
             if let Some(surface) = &mut self.surface {
@@ -511,7 +542,8 @@ impl App {
     }
 
     fn show_rack(&mut self, ui: &mut Ui, canvas: Rect) {
-        let last = self.drawing.marks.last().and_then(|m| m.samples.last());
+        let last = self.drawing.layers[self.drawing.active].marks.last();
+        let last = last.and_then(|p| p.mark.samples.last());
         let now = Station {
             at: last.map_or(pt(300.0, 200.0), |s| s.at),
             weight: 0.5,
@@ -618,7 +650,68 @@ impl App {
         }
     }
 
+    /// Keeps the drawing as it is now, for undo.
+    pub fn remember(&mut self) {
+        self.history.keep(Moment::of(&self.drawing));
+    }
+
+    fn undo(&mut self, back: bool) {
+        if self.wet.is_some() {
+            return;
+        }
+        if let Some(then) = self.history.step(back, Moment::of(&self.drawing)) {
+            self.pending = false;
+            then.put(&mut self.drawing);
+            self.redraw_layers();
+        }
+    }
+
+    /// Something changed in the layers: they are laid again on the sheet.
+    pub fn redraw_layers(&mut self) {
+        self.pending = false;
+        self.surface = None;
+        self.changed();
+    }
+
+    pub fn choose_layer(&mut self, i: usize) {
+        if i != self.drawing.active {
+            self.settle();
+            self.drawing.active = i;
+            self.redraw_layers();
+        }
+    }
+
+    /// A new layer, over the one being drawn on.
+    pub fn add_layer(&mut self) {
+        let d = &mut self.drawing;
+        // The first number that is free.
+        let taken = |n: &usize| d.layers.iter().any(|l| l.name == format!("Layer {n}"));
+        let n = (1..).find(|n| !taken(n)).unwrap_or(1);
+        d.active += 1;
+        d.layers.insert(d.active, Layer::new(format!("Layer {n}")));
+        self.redraw_layers();
+    }
+
+    /// Follows the slider of the panel, as one step for undo.
+    pub fn fade_layer(&mut self, ui: &Ui, opacity: f32) {
+        if self.drawing.layers[self.drawing.active].opacity != opacity {
+            if !self.fading {
+                self.remember();
+                self.fading = true;
+            }
+            self.drawing.layers[self.drawing.active].opacity = opacity;
+            self.redraw_layers();
+        }
+        self.fading &= ui.input(|i| i.pointer.any_down());
+    }
+
+    /// The part of the plane that the sheet shows.
+    pub fn place(&self) -> Bounds {
+        self.place
+    }
+
     pub fn reroll(&mut self) {
+        self.remember();
         self.drawing.reroll();
         self.surface = None;
         self.changed();
@@ -626,6 +719,9 @@ impl App {
     }
 
     pub fn new_sheet(&mut self) {
+        if !self.drawing.is_empty() {
+            self.remember();
+        }
         // The background is a setting of the table, not of the sheet.
         self.pending = false;
         self.drawing = Drawing {
@@ -689,6 +785,15 @@ impl App {
                     pos, button: PointerButton::Primary, pressed: true, ..
                 } if hovered && self.wet.is_none() => {
                     self.settle();
+                    let layer = &self.drawing.layers[self.drawing.active];
+                    if layer.locked || !layer.visible {
+                        let why = if layer.locked { "locked" } else { "hidden" };
+                        self.note = format!("{} is {why}: nothing can be drawn on it.", layer.name);
+                        continue;
+                    }
+                    if let Some(surface) = &mut self.surface {
+                        surface.expect(self.settings.ink == Ink::Paper);
+                    }
                     self.wet = Some(Mark {
                         settings: self.settings,
                         patch: self.playing.then(|| self.patch.clone()),
@@ -733,7 +838,7 @@ impl App {
             }
             let start = std::time::Instant::now();
             let shapes =
-                preview.expand_at(self.drawing.scene(self.drawing.clock), self.drawing.marks.len());
+                preview.expand_at(self.drawing.scene(self.drawing.clock), self.drawing.next_id());
             surface.show_wet(&shapes);
             self.heavy |= start.elapsed().as_millis() > 30;
         }
@@ -757,7 +862,8 @@ impl App {
         let Some(mark) = self.wet.take() else {
             return;
         };
-        self.drawing.marks.push(mark);
+        self.remember();
+        self.drawing.draw(mark);
         self.changed();
         // With the rack open the mark waits, to follow what is done there.
         self.pending = self.rack_open;
@@ -776,18 +882,26 @@ impl App {
 
     /// Draws everything again, on a sheet of this size.
     fn redraw(&mut self, ui: &Ui, pixels: [u32; 2], view: View) {
-        let d = &self.drawing;
-        let dry = d.marks.len() - usize::from(self.pending);
-        let marks = d.marks.iter().enumerate().take(dry);
-        let shapes: Vec<Shape> =
-            marks.flat_map(|(i, m)| m.expand_at(d.scene(d.clock), i)).collect();
-        self.surface = Surface::new(ui.ctx(), pixels, view, &shapes);
+        let (drawing, plates) = (&self.drawing, &mut self.plates);
+        self.surface = Surface::new(ui.ctx(), pixels, view, drawing, self.pending, plates);
         if self.pending {
             let shapes = self.last_shapes();
             if let Some(surface) = &mut self.surface {
                 surface.show_wet(&shapes);
             }
         }
+    }
+
+    /// What the toolbar and the rack leave of the window.
+    fn free(&self, table: Rect) -> Rect {
+        let mut free = table;
+        if self.bar {
+            free.min.y += self.bar_height;
+        }
+        if self.rack_open {
+            free.max.y = self.rack.area(table).top();
+        }
+        free
     }
 
     /// Puts the sheet in the window. One that has a format is seen whole, beside
@@ -799,12 +913,9 @@ impl App {
             self.place.y1 = self.place.y0 + table.height();
             return;
         }
-        let mut free = table;
-        if self.bar {
-            free.min.y += self.bar_height;
-        }
-        if self.rack_open {
-            free.max.y = self.rack.area(table).top();
+        let mut free = self.free(table);
+        if self.panel.open {
+            free.max.x = self.panel.area(free).left();
         }
         let r = sheet::fit(sheet::size(self.place), free.shrink(18.0));
         // On whole pixels, or the texture would be blurred.
@@ -836,11 +947,13 @@ impl App {
         let (table, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
         // The toolbar floats over the sheet, so hiding it moves nothing.
         let bar = Rect::from_min_size(table.min, vec2(table.width(), self.bar_height));
+        let layers = self.panel.open.then(|| self.panel.area(self.free(table)));
         // The click that closes a menu must not leave a mark.
         let open = !Popup::is_any_open(ui.ctx())
             && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
                 table.contains(p)
                     && !(self.bar && bar.contains(p))
+                    && !layers.is_some_and(|r| r.contains(p))
                     && !(self.rack_open && self.rack.area(table).expand(4.0).contains(p))
                     && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
             });
@@ -891,6 +1004,9 @@ impl App {
         }
         if self.rack_open {
             self.show_rack(ui, table);
+        }
+        if self.panel.open {
+            layers::show(self, ui, self.free(table));
         }
         if self.bar {
             self.bar_height = toolbar::show(self, ui, table);

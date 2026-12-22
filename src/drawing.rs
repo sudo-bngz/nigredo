@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use crate::chance::fresh_seed;
+use crate::layer::{Layer, Placed};
 use crate::mark::{Colour, Mark, Shape};
 use crate::track::Excerpt;
 
@@ -51,7 +54,10 @@ pub struct Scene<'a> {
 pub struct Drawing {
     pub seed: u64,
     pub paper: Colour,
-    pub marks: Vec<Mark>,
+    /// From the bottom to the top. There is always at least one.
+    pub layers: Vec<Layer>,
+    /// The layer being drawn on.
+    pub active: usize,
     pub clock: Clock,
     /// The music it moves to.
     pub excerpt: Option<Excerpt>,
@@ -65,11 +71,45 @@ impl Default for Drawing {
 
 impl Drawing {
     pub fn with_seed(seed: u64) -> Self {
-        Self { seed, paper: [255; 3], marks: Vec::new(), clock: Clock::default(), excerpt: None }
+        Self {
+            seed,
+            paper: [255; 3],
+            layers: vec![Layer::new("Layer 1")],
+            active: 0,
+            clock: Clock::default(),
+            excerpt: None,
+        }
     }
 
     pub fn scene(&self, clock: Clock) -> Scene<'_> {
         Scene { seed: self.seed, clock, excerpt: self.excerpt.as_ref() }
+    }
+
+    /// Adds a mark to the layer being drawn on.
+    pub fn draw(&mut self, mark: Mark) {
+        let id = self.next_id();
+        if let Some(layer) = self.layers.get_mut(self.active) {
+            layer.marks.push(Placed { id, mark: Arc::new(mark) });
+        }
+    }
+
+    /// The number that the next mark will have.
+    pub fn next_id(&self) -> usize {
+        self.placed().map(|p| p.id + 1).max().unwrap_or(0)
+    }
+
+    /// All the marks, hidden ones included, from the bottom to the top.
+    pub fn placed(&self) -> impl Iterator<Item = &Placed> {
+        self.layers.iter().flat_map(|l| &l.marks)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.layers.iter().all(|l| l.marks.is_empty())
+    }
+
+    /// The layers that are seen.
+    pub fn visible(&self) -> impl Iterator<Item = &Layer> {
+        self.layers.iter().filter(|l| l.visible)
     }
 
     /// Keeps every gesture and gives chance another turn.
@@ -78,11 +118,12 @@ impl Drawing {
     }
 
     pub fn shapes(&self) -> impl Iterator<Item = Shape> + '_ {
-        self.marks.iter().enumerate().flat_map(|(i, m)| m.expand_at(self.scene(self.clock), i))
+        let marks = self.visible().flat_map(|l| &l.marks);
+        marks.flat_map(|p| p.mark.expand_at(self.scene(self.clock), p.id))
     }
 
     /// Whether anything changes as the clock runs.
     pub fn moves(&self) -> bool {
-        self.marks.iter().any(Mark::moves)
+        self.visible().flat_map(|l| &l.marks).any(|p| p.mark.moves())
     }
 }

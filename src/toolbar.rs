@@ -263,6 +263,10 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if patch.on_hover_text("Rewire it with modules and cables (Space)").clicked() {
         app.toggle_rack();
     }
+    let layers = button(ui, "Layers", false, icons::layers);
+    if layers.on_hover_text("Show or hide the layers (Cmd/Ctrl L)").clicked() {
+        app.panel.open = !app.panel.open;
+    }
     let runs = app.film.as_ref().is_some_and(|f| f.runs);
     let (name, picture): (_, Icon) =
         if runs { ("Pause", icons::pause) } else { ("Play", icons::play) };
@@ -580,7 +584,7 @@ fn title(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).size(11.5).color(TEXT).strong()).extend());
 }
 
-fn label(ui: &mut Ui, text: &str) {
+pub fn label(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).size(11.5).color(TEXT)).extend());
 }
 
@@ -671,7 +675,7 @@ fn stepper(ui: &mut Ui, value: &mut f32) {
 }
 
 /// Unlike the stock slider, it never takes the keyboard from the shortcuts.
-fn slider(ui: &mut Ui, width: f32, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
+pub fn slider(ui: &mut Ui, width: f32, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
     let (r, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
     let track = r.x_range().shrink(6.0);
     let (low, high) = (*range.start(), *range.end());

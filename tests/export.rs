@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use std::io::Cursor;
 
 use image::{AnimationDecoder, DynamicImage, ImageFormat};
@@ -6,6 +8,12 @@ use nigredo::geometry::{Bounds, pt};
 use nigredo::{Drawing, Ink, Mark, Sample, Settings, Tool};
 
 const SHEET: (f32, f32) = (300.0, 200.0);
+
+/// Puts these marks in place of the others.
+fn fill(d: &mut Drawing, marks: Vec<Mark>) {
+    d.layers[0].marks.clear();
+    marks.into_iter().for_each(|m| d.draw(m));
+}
 
 fn stroke(tool: Tool, ink: Ink, y: f32, start: f32) -> Mark {
     let samples = (0..60)
@@ -23,8 +31,8 @@ fn stroke(tool: Tool, ink: Ink, y: f32, start: f32) -> Mark {
 fn drawing() -> Drawing {
     let mut d = Drawing::with_seed(42);
     d.paper = [250, 240, 220];
-    d.marks.push(stroke(Tool::Ink, Ink::Colour([200, 30, 40]), 70.0, 0.0));
-    d.marks.push(stroke(Tool::Blot, Ink::Colour([20, 30, 160]), 140.0, 9.0));
+    d.draw(stroke(Tool::Ink, Ink::Colour([200, 30, 40]), 70.0, 0.0));
+    d.draw(stroke(Tool::Blot, Ink::Colour([20, 30, 160]), 140.0, 9.0));
     d
 }
 
@@ -78,17 +86,20 @@ fn every_pixel_format_shows_the_same_picture() {
 #[test]
 fn a_transparent_ground_is_clear_and_paper_ink_erases() {
     let mut d = drawing();
-    d.marks = vec![
-        stroke(Tool::Ink, Ink::Colour([200, 30, 40]), 100.0, 0.0),
-        stroke(Tool::Ink, Ink::Paper, 100.0, 1.0),
-    ];
+    fill(
+        &mut d,
+        vec![
+            stroke(Tool::Ink, Ink::Colour([200, 30, 40]), 100.0, 0.0),
+            stroke(Tool::Ink, Ink::Paper, 100.0, 1.0),
+        ],
+    );
     for format in [Format::Png, Format::WebP, Format::Tiff, Format::Gif] {
         let o = Options { transparent: true, ..options(format) };
         let whole = decode(&encode(&d, &o), format).to_rgba8();
         assert_eq!(whole.get_pixel(2, 2)[3], 0, "{format:?}");
         let covered = |i: &image::RgbaImage| i.pixels().filter(|p| p[3] > 128).count();
         let mut alone = d.clone();
-        alone.marks.pop();
+        alone.layers[0].marks.pop();
         let alone = decode(&encode(&alone, &o), format).to_rgba8();
         assert!(covered(&alone) > 1000, "{format:?}");
         assert!(covered(&whole) < covered(&alone) / 2, "{format:?}");
@@ -119,9 +130,10 @@ fn the_picture_is_framed_as_asked() {
     assert!(trimmed.x0 > 5.0 && trimmed.y1 < 199.0);
     // One stain in the middle, which no framing cuts.
     let mut d = d;
-    d.marks.truncate(1);
-    d.marks[0].samples.truncate(1);
-    d.marks[0].samples[0].at = pt(150.0, 90.0);
+    d.layers[0].marks.truncate(1);
+    let first = Arc::make_mut(&mut d.layers[0].marks[0].mark);
+    first.samples.truncate(1);
+    first.samples[0].at = pt(150.0, 90.0);
     let ink = |o: &Options| {
         let picture = decode(&encode(&d, o), Format::Png).to_rgb8();
         let marked = picture
@@ -193,8 +205,8 @@ fn a_boil_begins_with_the_known_drawing() {
 #[test]
 fn outlines_are_complete() {
     let mut d = drawing();
-    d.marks[1].settings.fade = 0.8;
-    d.marks.push(stroke(Tool::Ink, Ink::Paper, 100.0, 1.0));
+    Arc::make_mut(&mut d.layers[0].marks[1].mark).settings.fade = 0.8;
+    d.draw(stroke(Tool::Ink, Ink::Paper, 100.0, 1.0));
     let svg = String::from_utf8(encode(&d, &options(Format::Svg))).unwrap();
     assert!(svg.contains("viewBox=\"0 0 300 200\"") && svg.contains("seed 42"));
     assert_eq!(svg.matches("<path").count(), d.shapes().count());
@@ -202,7 +214,9 @@ fn outlines_are_complete() {
     // The ground and the ink that uncovers it.
     assert_eq!(svg.matches("#faf0dc").count(), 2);
     let clear = Options { transparent: true, ..options(Format::Svg) };
-    assert!(!String::from_utf8(encode(&d, &clear)).unwrap().contains("<rect"));
+    let clear = String::from_utf8(encode(&d, &clear)).unwrap();
+    // Without paper, the ink that uncovers it opens the layer.
+    assert!(!clear.contains("#faf0dc") && clear.contains("<mask") && clear.contains("mask=\"url("));
 
     // 300 pixels at 150 per inch are two inches, 144 points of a PDF.
     let pdf = encode(&d, &Options { density: 150, ..options(Format::Pdf) });
