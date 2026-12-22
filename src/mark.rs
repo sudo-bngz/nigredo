@@ -1,6 +1,7 @@
-use crate::chance::Chance;
-use crate::geometry::{Bounds, Contour, Placement, Point};
-use crate::{affects, pen, tools};
+use std::sync::Arc;
+
+use crate::geometry::{Bounds, Contour, Point};
+use crate::patch::{self, Env, Patch};
 
 pub type Colour = [u8; 3];
 
@@ -59,16 +60,6 @@ impl Mirror {
             Self::LeftRight => Self::TopBottom,
             Self::TopBottom => Self::Both,
             Self::Both => Self::Off,
-        }
-    }
-
-    /// The horizontal and vertical flips to draw, the original first.
-    fn flips(self) -> &'static [(bool, bool)] {
-        match self {
-            Self::Off => &[(false, false)],
-            Self::LeftRight => &[(false, false), (true, false)],
-            Self::TopBottom => &[(false, false), (false, true)],
-            Self::Both => &[(false, false), (true, false), (false, true), (true, true)],
         }
     }
 }
@@ -142,6 +133,9 @@ pub struct Sample {
 #[derive(Clone, Debug)]
 pub struct Mark {
     pub settings: Settings,
+    /// What makes the ink, or `None` for what the settings say. The colour, the
+    /// opacity and the style always come from the settings.
+    pub patch: Option<Arc<Patch>>,
     pub samples: Vec<Sample>,
     /// Where the mirrors cross. Kept with the mark, so resizing the window
     /// later does not move its reflections.
@@ -184,88 +178,18 @@ impl Mark {
     /// `index` is the position of the mark in the drawing.
     pub fn expand(&self, seed: u64, index: usize) -> Vec<Shape> {
         let s = &self.settings;
-        let trail = pen::trail(&self.samples, s.sound);
-        if trail.is_empty() {
-            return Vec::new();
-        }
-        let mut chance = Chance::new(seed, index as u64);
-        let mut bodies = match s.tool {
-            Tool::Shape => tools::shape(&trail, s, &mut chance),
-            Tool::Speed => tools::speed(&self.samples, s, &mut chance),
-            Tool::Ink => tools::ink(&trail, s, &mut chance),
-            Tool::Blot => tools::blot(&trail, s, &mut chance),
-            Tool::Shard => tools::shard(&trail, s, &mut chance),
-            Tool::Type => tools::letters(&trail, s, &mut chance),
-            Tool::Web => tools::web(&trail, s, &mut chance),
-            Tool::Roots => tools::roots(&trail, s, &mut chance),
-            Tool::Bristle => tools::bristle(&trail, s, &chance),
-            Tool::Mic => tools::mic(&self.samples, s, &mut chance),
+        let env = Env {
+            ink: s.ink,
+            opacity: s.opacity,
+            line: s.line,
+            centre: self.centre,
+            seed,
+            mark: index as u64,
         };
-        for contour in bodies.iter_mut().flat_map(|b| &mut b.contours) {
-            if s.bend > 0.0 {
-                affects::bend(contour, s.bend, seed);
-            }
-            if s.glitch > 0.0 {
-                affects::glitch(contour, s.glitch, seed);
-            }
+        match &self.patch {
+            Some(patch) => patch::play(patch, &self.samples, env),
+            // The toolbar is only a patch like another.
+            None => patch::play(&Patch::from_settings(s), &self.samples, env),
         }
-        let mut colours = chance.aside(DRIFT);
-        let inks: Vec<Ink> = bodies.iter().map(|_| drift(s.ink, s.drift, &mut colours)).collect();
-        let heading = chance.aside(FADE).unit() * std::f32::consts::TAU;
-        let fades: Vec<Option<Fade>> =
-            bodies.iter().map(|b| affects::fade(&b.contours, s.fade, heading)).collect();
-
-        let mut shapes = Vec::new();
-        // The echoes lie under the mark itself, the faintest at the bottom.
-        for echo in (0..=s.echoes).rev() {
-            let scale = 0.86_f32.powi(echo as i32);
-            let opacity = s.opacity * 0.72_f32.powi(echo as i32);
-            for fold in 0..s.folds.max(1) {
-                let turn = std::f32::consts::TAU * fold as f32 / s.folds.max(1) as f32;
-                for &flip in s.mirror.flips() {
-                    let place = Placement::new(self.centre, scale, turn, flip);
-                    shapes.extend(bodies.iter().zip(&inks).zip(&fades).map(|((b, &ink), fade)| {
-                        Shape {
-                            contours: b
-                                .contours
-                                .iter()
-                                .map(|c| Contour {
-                                    points: c.points.iter().map(|&p| place.apply(p)).collect(),
-                                    ..*c
-                                })
-                                .collect(),
-                            ink,
-                            opacity: opacity * b.tone,
-                            line: b.line.map(|w| w * scale),
-                            fade: fade.map(|f| Fade {
-                                from: place.apply(f.from),
-                                to: place.apply(f.to),
-                                ..f
-                            }),
-                        }
-                    }));
-                }
-            }
-        }
-        shapes
     }
-}
-
-/// Which [`Chance::aside`] each affect reads. The tools use the ones below.
-const DRIFT: u32 = 1000;
-const FADE: u32 = 1001;
-
-fn drift(ink: Ink, amount: f32, chance: &mut Chance) -> Ink {
-    let Ink::Colour(colour) = ink else {
-        return ink;
-    };
-    if amount <= 0.0 {
-        return ink;
-    }
-    // A shared shift moves the lightness, the separate ones move the hue.
-    let shared = chance.signed() * 90.0;
-    Ink::Colour(colour.map(|c| {
-        let moved = f32::from(c) + (shared + chance.signed() * 130.0) * amount;
-        moved.round().clamp(0.0, 255.0) as u8
-    }))
 }

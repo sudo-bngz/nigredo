@@ -5,6 +5,7 @@ mod ear;
 mod export_screen;
 mod icons;
 mod proof;
+mod rack;
 mod surface;
 mod tablet;
 mod toolbar;

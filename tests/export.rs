@@ -17,7 +17,7 @@ fn stroke(tool: Tool, ink: Ink, y: f32, start: f32) -> Mark {
         })
         .collect();
     let settings = Settings { tool, ink, size: 30.0, ..Settings::default() };
-    Mark { settings, samples, centre: pt(150.0, 100.0) }
+    Mark { settings, patch: None, samples, centre: pt(150.0, 100.0) }
 }
 
 fn drawing() -> Drawing {
@@ -117,6 +117,11 @@ fn the_picture_is_framed_as_asked() {
     let d = drawing();
     let trimmed = export::area(&d, SHEET, Area::Drawing);
     assert!(trimmed.x0 > 5.0 && trimmed.y1 < 199.0);
+    // One stain in the middle, which no framing cuts.
+    let mut d = d;
+    d.marks.truncate(1);
+    d.marks[0].samples.truncate(1);
+    d.marks[0].samples[0].at = pt(150.0, 90.0);
     let ink = |o: &Options| {
         let picture = decode(&encode(&d, o), Format::Png).to_rgb8();
         let marked = picture
@@ -132,7 +137,8 @@ fn the_picture_is_framed_as_asked() {
     assert!((whole.y0 - plain.y0 - 100.0).abs() <= 1.0 && whole.x0 == plain.x0);
     // Filled, it is twice as large and cut on the sides.
     let filled = ink(&Options { fit: Fit::Fill, ..tall });
-    assert!((filled.y0 - plain.y0 * 2.0).abs() <= 2.0 && filled.x0 < plain.x0);
+    assert!((filled.y0 - plain.y0 * 2.0).abs() <= 2.0, "{} {}", filled.y0, plain.y0);
+    assert!(filled.x0 < plain.x0, "{} {}", filled.x0, plain.x0);
 }
 
 #[test]

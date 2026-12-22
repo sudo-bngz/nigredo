@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
     pub y: f32,
@@ -103,16 +103,33 @@ impl Bounds {
     }
 }
 
-/// A point on the trail left by the hand, with the weight of the pen there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A point on the trail left by the hand, and what was known at that moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Station {
     pub at: Point,
+    /// How heavy the hand was.
     pub weight: f32,
+    /// Seconds, from the same origin as the samples.
+    pub time: f32,
+    /// Points per second.
+    pub speed: f32,
+    /// How loud it was, from 0 to 1.
+    pub sound: f32,
+    /// Points travelled since the beginning.
+    pub along: f32,
 }
 
 impl Station {
     fn lerp(self, o: Self, t: f32) -> Self {
-        Self { at: self.at.lerp(o.at, t), weight: self.weight + (o.weight - self.weight) * t }
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            at: self.at.lerp(o.at, t),
+            weight: mix(self.weight, o.weight),
+            time: mix(self.time, o.time),
+            speed: mix(self.speed, o.speed),
+            sound: mix(self.sound, o.sound),
+            along: mix(self.along, o.along),
+        }
     }
 }
 
@@ -226,6 +243,13 @@ impl Placement {
             x: [a, b, centre.x - a * centre.x - b * centre.y],
             y: [c, d, centre.y - c * centre.x - d * centre.y],
         }
+    }
+
+    /// The same, then moved.
+    pub fn shifted(mut self, x: f32, y: f32) -> Self {
+        self.x[2] += x;
+        self.y[2] += y;
+        self
     }
 
     pub fn apply(&self, p: Point) -> Point {

@@ -3,7 +3,7 @@
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use nigredo::geometry::Bounds;
 use nigredo::render::View;
-use nigredo::{Colour, Drawing, Shape, render};
+use nigredo::{Colour, Shape, render};
 use tiny_skia::Pixmap;
 
 pub struct Surface {
@@ -36,16 +36,21 @@ impl Area {
 }
 
 impl Surface {
-    pub fn new(ctx: &Context, pixels: [u32; 2], scale: f32, drawing: &Drawing) -> Option<Self> {
-        let mut dry = render::paper(pixels[0], pixels[1], drawing.paper)?;
-        let shapes: Vec<_> = drawing.shapes().collect();
-        render::draw(&mut dry, &shapes, &View::sheet(drawing.paper, scale));
+    pub fn new(
+        ctx: &Context,
+        pixels: [u32; 2],
+        scale: f32,
+        paper: Colour,
+        shapes: &[Shape],
+    ) -> Option<Self> {
+        let mut dry = render::paper(pixels[0], pixels[1], paper)?;
+        render::draw(&mut dry, shapes, &View::sheet(paper, scale));
         let image = ColorImage::from_rgba_premultiplied(
             [pixels[0] as usize, pixels[1] as usize],
             dry.data(),
         );
         let texture = ctx.load_texture("canvas", image, TextureOptions::NEAREST);
-        Some(Self { shown: dry.clone(), dry, paper: drawing.paper, scale, texture, wet: None })
+        Some(Self { shown: dry.clone(), dry, paper, scale, texture, wet: None })
     }
 
     pub fn texture(&self) -> &TextureHandle {

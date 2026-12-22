@@ -61,8 +61,9 @@ strip below shows the options of whatever is active.
 | `up` `down` | size |
 | `left` `right` | chaos: how far chance may stray from your hand |
 | `o` | style: fill or line (not for ink) |
-| `x` | foreground or background colour |
+| `x` | foreground or background color |
 | `t` | opacity: 100, 50 or 15 % |
+| `space` | patch: modules and cables |
 | `r` | reroll: the same gestures, with new chance |
 | `e` | export |
 | `cmd`/`ctrl` `n` | clear; the sheet is gone unless exported |
@@ -73,6 +74,49 @@ Changing the background colour also changes everything drawn with it.
 
 Affects add up. Displace and Glitch belong to the drawing, not to the mark:
 everything is bent and cut in the same places.
+
+### Patch
+
+![The rack: an LFO turns the size of the roots and the hue of their color](docs/patch.png)
+
+`space` opens the rack. It starts with what the toolbar was doing, as modules:
+the hand, a tool, the affects, the sheet. Rewire it as you would a modular synth.
+
+Three signals run through the cables. The **gesture** is the trail of your hand,
+**ink** is the shapes, and a **control** turns a knob, like a control voltage. A
+control is read at every moment of the stroke, so an LFO on the size of the roots
+makes them swell along the line.
+
+- Drag from jack to jack to plug a cable, or drop it on a module. Drag a plugged
+  end away to unplug it, or double-click it.
+- A small knob appears beside a plugged jack: how much the cable turns the big
+  one, in either direction.
+- Drag knobs up and down, with `shift` for finer moves. Double-click puts one back.
+- Drag a title to move a module. Its light switches it off.
+- With the rack open, tools and affects from the toolbar or the keys are added as
+  modules, already plugged. A second tool brings a mixer.
+- `cmd`/`ctrl` `z` undoes the patch.
+
+Your last mark stays wet while the rack is open: it follows every knob and cable
+until you draw another one, or close the rack. The patch goes on drawing when the
+rack is closed, until you choose a tool in the toolbar.
+
+| Control | |
+| --- | --- |
+| LFO | sine, triangle, saw or square |
+| Sequencer | up to eight steps, sweep across to draw them |
+| Chance | sample and hold, decided by the seed |
+| Terrain | depends on where you are on the sheet |
+| Envelope | rises and falls with each stroke |
+| Sound | how loud the audio input is |
+| Combine | adds, multiplies or compares two controls |
+| Hand | the weight and the speed of your gesture |
+
+LFO, Sequencer and Chance run on one of three clocks: **Time** never stops,
+**Stroke** starts again with each mark, and **Length** follows the distance drawn,
+however fast. Color, Move, VCA and Mixer are only found in the rack.
+
+Patches are saved as `.patch` files.
 
 ### Sound
 
@@ -111,15 +155,15 @@ after gesture. **Boil** loops the same gestures through several seeds.
 
 ![A drawing making itself](docs/replay.gif)
 
-There is no undo.
+There is no undo, except for cables.
 
 A tablet's pressure sets the weight of the line. With a mouse, a slow hand
 leaves more ink.
 
 ## How it works
 
-A drawing is a seed and a list of marks. A mark stores the gesture and its
-settings, never the resulting outline. The shapes are computed from the gesture
-and the seed, so the same seed always gives the same drawing, and `r` only has to
-change the seed. The engine is a library (`src/lib.rs`) that knows nothing about
+A drawing is a seed and a list of marks. A mark stores the gesture and the patch
+that turns it into shapes, never the shapes themselves. The same seed always gives
+the same drawing, and `r` only has to change the seed. The toolbar is a patch like
+any other (`src/patch`). The engine is a library (`src/lib.rs`) that knows nothing about
 windows.

@@ -11,9 +11,11 @@ pub mod drawing;
 pub mod export;
 pub mod geometry;
 pub mod mark;
+pub mod patch;
 pub mod pen;
 pub mod render;
 mod tools;
 
 pub use drawing::Drawing;
 pub use mark::{Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
+pub use patch::Patch;

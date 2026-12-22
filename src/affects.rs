@@ -3,20 +3,23 @@
 //! They read the seed rather than the mark: a drawing has one field and one set
 //! of slices, and everything drawn in it is bent and cut in the same places.
 
+use crate::chance::hash;
 use crate::geometry::{Bounds, Contour, Point, pt};
 use crate::mark::Fade;
 
-/// Pushes points along a slow noise field.
-pub fn bend(contour: &mut Contour, amount: f32, seed: u64) {
+/// Pushes points along a slow noise field, as far as `amount` says at each.
+pub fn bend(contour: &mut Contour, amount: &dyn Fn(Point) -> f32, scale: f32, seed: u64) {
     // Long straight sides need points to bend at.
     if !contour.smooth {
         subdivide(contour, 12.0);
     }
     for p in &mut contour.points {
+        let reach = amount(*p) * 130.0;
         let field = |axis: u64| {
-            let large = noise(p.x / 130.0, p.y / 130.0, seed ^ (axis << 40));
-            let small = noise(p.x / 37.0, p.y / 37.0, seed ^ ((axis + 8) << 40));
-            (large + small * 0.35) * amount * 130.0
+            let read = |size: f32, salt: u64| {
+                noise(p.x / (size * scale), p.y / (size * scale), seed ^ (salt << 40))
+            };
+            (read(130.0, axis) + read(37.0, axis + 8) * 0.35) * reach
         };
         *p = pt(p.x + field(1), p.y + field(2));
     }
@@ -137,7 +140,7 @@ fn flatten(contour: &Contour) -> Vec<Point> {
 }
 
 /// Smooth noise in `-1.0..=1.0`.
-fn noise(x: f32, y: f32, seed: u64) -> f32 {
+pub fn noise(x: f32, y: f32, seed: u64) -> f32 {
     let (x0, y0) = (x.floor(), y.floor());
     let ease = |t: f32| t * t * (3.0 - 2.0 * t);
     let (tx, ty) = (ease(x - x0), ease(y - y0));
@@ -148,14 +151,12 @@ fn noise(x: f32, y: f32, seed: u64) -> f32 {
     mix(top, bottom, ty) * 2.0 - 1.0
 }
 
-/// A fixed random number in `0.0..1.0` for a pair of integers.
-fn hash(x: i64, y: i64, seed: u64) -> f32 {
-    let mut h = seed
-        ^ (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-    // The finisher of SplitMix64.
-    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    h ^= h >> 31;
-    (h >> 40) as f32 / (1u64 << 24) as f32
+/// A colour from its hue in degrees, and its depth and light from 0 to 1.
+pub fn from_hsl(hue: f32, depth: f32, light: f32) -> [u8; 3] {
+    let reach = depth * light.min(1.0 - light);
+    [0.0, 8.0, 4.0].map(|n: f32| {
+        let k = (n + hue / 30.0).rem_euclid(12.0);
+        let part = light - reach * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+        (part * 255.0).round() as u8
+    })
 }

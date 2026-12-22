@@ -7,6 +7,7 @@ use eframe::egui::{
     PopupCloseBehavior, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2,
     pos2, vec2,
 };
+use nigredo::patch::{Group, Kind};
 use nigredo::{Ink, Mirror, Settings, Tool};
 
 use crate::app::App;
@@ -15,13 +16,13 @@ use crate::icons::{self, Icon};
 const ROW: f32 = 58.0;
 const STRIP: f32 = 26.0;
 
-const TEXT: Color32 = Color32::from_rgb(24, 24, 24);
-const FAINT: Color32 = Color32::from_rgb(125, 125, 125);
+pub const TEXT: Color32 = Color32::from_rgb(24, 24, 24);
+pub const FAINT: Color32 = Color32::from_rgb(125, 125, 125);
 const EDGE: Color32 = Color32::from_rgb(140, 140, 140);
 const TOP: Color32 = Color32::from_rgb(238, 238, 238);
 const BOTTOM: Color32 = Color32::from_rgb(204, 204, 204);
 const ALERT: Color32 = Color32::from_rgb(170, 40, 30);
-const PRESSED: Color32 = Color32::from_rgb(104, 118, 136);
+pub const PRESSED: Color32 = Color32::from_rgb(104, 118, 136);
 
 /// What the menus list: the tool, its icon, its name and its key.
 pub const TOOLS: [(Tool, Icon, &str, &str); 10] = [
@@ -72,6 +73,19 @@ impl Affect {
             Self::Gradient => s.fade > 0.0,
             Self::Switcher => s.drift > 0.0,
             Self::Sound => s.sound > 0.0,
+        }
+    }
+
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Mirror => Kind::Mirror,
+            Self::Kaleidoscope => Kind::Kaleidoscope,
+            Self::Echo => Kind::Echo,
+            Self::Displace => Kind::Displace,
+            Self::Glitch => Kind::Glitch,
+            Self::Gradient => Kind::Gradient,
+            Self::Switcher => Kind::Switcher,
+            Self::Sound => Kind::Sound,
         }
     }
 
@@ -128,14 +142,15 @@ pub fn show(app: &mut App, ui: &mut Ui, canvas: Rect) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Unit {
     Tool,
+    Patch,
     Affect(usize),
     Blindness,
     Input,
 }
 
 fn units(app: &App) -> Vec<Unit> {
-    let mut units = vec![Unit::Tool];
-    let on = AFFECTS.iter().enumerate().filter(|(_, a)| a.0.is_on(&app.settings));
+    let mut units = vec![if app.playing { Unit::Patch } else { Unit::Tool }];
+    let on = AFFECTS.iter().enumerate().filter(|(_, a)| !app.playing && a.0.is_on(&app.settings));
     units.extend(on.map(|(i, _)| Unit::Affect(i)));
     if app.blind {
         units.push(Unit::Blindness);
@@ -208,8 +223,9 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     Popup::menu(&create).frame(menu_frame()).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (tool, icon, name, key) in TOOLS {
-            if item(ui, icon, name, key, app.settings.tool == tool).clicked() {
-                app.settings.tool = tool;
+            let on = !app.playing && app.settings.tool == tool;
+            if item(ui, icon, name, key, Some(on)).clicked() {
+                app.choose_tool(tool);
             }
         }
     });
@@ -218,14 +234,19 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     menu.frame(menu_frame()).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (affect, icon, name, key) in AFFECTS {
-            if item(ui, icon, name, key, affect.is_on(&app.settings)).clicked() {
-                affect.toggle(&mut app.settings);
+            let on = !app.playing && affect.is_on(&app.settings);
+            if item(ui, icon, name, key, Some(on)).clicked() {
+                app.choose_affect(affect);
             }
         }
-        if item(ui, icons::blind, "Blindness", "D", app.blind).clicked() {
+        if item(ui, icons::blind, "Blindness", "D", Some(app.blind)).clicked() {
             app.blind = !app.blind;
         }
     });
+    let patch = button(ui, "Patch", false, icons::cables);
+    if patch.on_hover_text("Rewire it with modules and cables (Space)").clicked() {
+        app.toggle_rack();
+    }
     divider(ui);
 
     let reroll = button(ui, "Reroll", false, icons::die);
@@ -250,15 +271,34 @@ fn buttons(app: &mut App, ui: &mut Ui) {
 }
 
 fn options(app: &mut App, ui: &mut Ui, unit: Unit) {
-    if unit != Unit::Tool {
+    if !matches!(unit, Unit::Tool | Unit::Patch) {
         divider(ui);
     }
     match unit {
         Unit::Tool => tool_options(&mut app.settings, ui),
+        Unit::Patch => patch_options(app, ui),
         Unit::Affect(i) => affect_options(i, &mut app.settings, ui),
         Unit::Blindness => title(ui, "Blindness"),
         Unit::Input => input_options(app, ui),
     }
+}
+
+fn patch_options(app: &mut App, ui: &mut Ui) {
+    title(ui, "Patch");
+    let tools = app.patch.modules.iter().filter(|m| m.kind.spec().group == Group::Create);
+    let names: Vec<&str> = tools.filter(|m| !m.off).map(|m| m.kind.spec().name).collect();
+    label(ui, &names.join(" + "));
+    if !app.rack_open && link(ui, "Edit").clicked() {
+        app.toggle_rack();
+    }
+    if link(ui, "Back to the toolbar").on_hover_text("The patch is kept").clicked() {
+        app.leave_patch();
+    }
+}
+
+fn link(ui: &mut Ui, text: &str) -> Response {
+    let text = RichText::new(text).size(11.5).color(PRESSED).underline();
+    ui.add(Label::new(text).selectable(false).sense(Sense::click()))
 }
 
 fn tool_options(s: &mut Settings, ui: &mut Ui) {
@@ -334,7 +374,7 @@ fn input_options(app: &mut App, ui: &mut Ui) {
         let choices: Vec<Option<String>> = std::iter::once(None).chain(named).collect();
         for choice in choices {
             let text = choice.as_deref().unwrap_or("Default input");
-            if item(ui, icons::mic, text, "", app.input == choice).clicked() {
+            if item(ui, icons::mic, text, "", Some(app.input == choice)).clicked() {
                 app.input = choice;
                 // Reopened with the new choice in the next frame.
                 app.ear = None;
@@ -493,7 +533,7 @@ fn choice(ui: &mut Ui, on: bool, icon: impl Fn(&Painter, Rect, Color32)) -> Resp
     response
 }
 
-fn menu_frame() -> Frame {
+pub fn menu_frame() -> Frame {
     Frame::new()
         .fill(Color32::from_rgba_unmultiplied(242, 242, 242, 248))
         .stroke(Stroke::new(1.0, EDGE))
@@ -505,10 +545,17 @@ fn menu_frame() -> Frame {
         })
 }
 
-fn item(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: bool) -> Response {
+/// A line of a menu. `on` is `None` when there is nothing to be on or off.
+pub fn item(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: Option<bool>) -> Response {
     let font = FontId::proportional(12.5);
     let text = ui.painter().layout_no_wrap(name.into(), font.clone(), TEXT);
-    let size = vec2((text.size().x + 90.0).max(190.0), 32.0);
+    // A key on the right, or a few words, which make for a denser list.
+    let words = key.len() > 1;
+    let small = FontId::proportional(if words { 11.0 } else { 12.5 });
+    let hint = ui.painter().layout_no_wrap(key.into(), small, FAINT);
+    let least = if words { 290.0 } else { 190.0 };
+    let wide = text.size().x + hint.size().x + 84.0;
+    let size = vec2(wide.max(least), if words { 27.0 } else { 32.0 });
     let (r, response) = ui.allocate_exact_size(size, Sense::click());
     let lit = response.hovered();
     let (ink, faint) = if lit { (Color32::WHITE, Color32::WHITE) } else { (TEXT, FAINT) };
@@ -517,14 +564,20 @@ fn item(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: bool) -> Response {
     }
     let middle = r.center().y;
     let dot = pos2(r.left() + 13.0, middle);
-    ui.painter().circle_stroke(dot, 3.0, Stroke::new(1.0, faint));
-    if on {
-        ui.painter().circle_filled(dot, 3.0, ink);
+    if let Some(on) = on {
+        ui.painter().circle_stroke(dot, 3.0, Stroke::new(1.0, faint));
+        if on {
+            ui.painter().circle_filled(dot, 3.0, ink);
+        }
     }
-    let place = Rect::from_center_size(pos2(r.left() + 36.0, middle), Vec2::splat(24.0));
+    let place = Rect::from_center_size(
+        pos2(r.left() + 36.0, middle),
+        Vec2::splat(if words { 19.0 } else { 24.0 }),
+    );
     icon(ui.painter(), place, ink);
     ui.painter().text(pos2(r.left() + 56.0, middle), Align2::LEFT_CENTER, name, font.clone(), ink);
-    ui.painter().text(pos2(r.right() - 12.0, middle), Align2::RIGHT_CENTER, key, font, faint);
+    let at = pos2(r.right() - 12.0 - hint.size().x, middle - hint.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(at, hint, faint);
     response
 }
 

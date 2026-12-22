@@ -29,7 +29,7 @@ fn loop_mark(tool: Tool, samples: usize) -> Mark {
         })
         .collect();
     let settings = Settings { tool, chaos: 0.6, ..Settings::default() };
-    Mark { settings, samples, centre: pt(150.0, 150.0) }
+    Mark { settings, patch: None, samples, centre: pt(150.0, 150.0) }
 }
 
 fn shapes(mark: &Mark, seed: u64) -> Vec<Shape> {
@@ -117,8 +117,11 @@ fn shapes_stay_inside_their_bounds() {
 
 #[test]
 fn stations_are_evenly_spaced_across_corners() {
-    let trail =
-        [(0.0, 0.0), (7.0, 0.0), (7.0, 8.0)].map(|(x, y)| Station { at: pt(x, y), weight: 1.0 });
+    let trail = [(0.0, 0.0), (7.0, 0.0), (7.0, 8.0)].map(|(x, y)| Station {
+        at: pt(x, y),
+        weight: 1.0,
+        ..Station::default()
+    });
     let at: Vec<_> = space_evenly(&trail, 5.0).iter().map(|s| (s.at.x, s.at.y)).collect();
     assert_eq!(at, [(0.0, 0.0), (5.0, 0.0), (7.0, 3.0), (7.0, 8.0)]);
 }
@@ -126,7 +129,11 @@ fn stations_are_evenly_spaced_across_corners() {
 #[test]
 fn simplifying_keeps_a_change_of_width() {
     let line = |w: f32| {
-        [(0.0, 0.5), (5.0, w), (10.0, 0.5)].map(|(x, weight)| Station { at: pt(x, 0.0), weight })
+        [(0.0, 0.5), (5.0, w), (10.0, 0.5)].map(|(x, weight)| Station {
+            at: pt(x, 0.0),
+            weight,
+            ..Station::default()
+        })
     };
     assert_eq!(simplify(&line(0.5), 10.0, 0.1).len(), 2);
     assert_eq!(simplify(&line(1.0), 10.0, 0.1).len(), 3);

@@ -267,3 +267,97 @@ pub fn sound(p: &Painter, r: Rect, c: Color32) {
         line(p, r, 2.0, c, &[(x, 12.0 - h), (x, 12.0 + h)]);
     }
 }
+
+pub fn cables(p: &Painter, r: Rect, c: Color32) {
+    let sag: Vec<_> = (0..=14)
+        .map(|i| {
+            let t = i as f32 / 14.0;
+            (4.0 + 16.0 * t, 6.0 + 4.0 * t + 40.0 * t * (1.0 - t))
+        })
+        .collect();
+    line(p, r, 1.8, c, &sag);
+    for (x, y) in [(4.0, 6.0), (20.0, 10.0)] {
+        p.circle_stroke(at(r, x, y), 3.0 * r.width() / 24.0, Stroke::new(1.6, c));
+    }
+}
+
+pub fn hand(p: &Painter, r: Rect, c: Color32) {
+    fill(p, r, c, &[(3.0, 21.0), (5.0, 15.0), (9.0, 19.0)]);
+    fill(p, r, c, &[(6.0, 14.0), (17.0, 3.0), (21.0, 7.0), (10.0, 18.0)]);
+}
+
+pub fn sheet(p: &Painter, r: Rect, c: Color32) {
+    let page = [(5.0, 2.0), (15.0, 2.0), (20.0, 7.0), (20.0, 22.0), (5.0, 22.0), (5.0, 2.0)];
+    line(p, r, 1.6, c, &page);
+    line(p, r, 1.4, c, &[(15.0, 2.0), (15.0, 7.0), (20.0, 7.0)]);
+}
+
+pub fn colour(p: &Painter, r: Rect, _: Color32) {
+    for i in 0..6 {
+        let a = TAU * i as f32 / 6.0;
+        let c = eframe::egui::ecolor::Hsva::new(i as f32 / 6.0, 0.65, 0.9, 1.0);
+        p.circle_filled(
+            at(r, 12.0 + a.cos() * 7.0, 12.0 + a.sin() * 7.0),
+            3.4 * r.width() / 24.0,
+            c,
+        );
+    }
+}
+
+pub fn shift(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 1.6, c, &[(12.0, 4.0), (12.0, 20.0)]);
+    line(p, r, 1.6, c, &[(4.0, 12.0), (20.0, 12.0)]);
+    for (tip, a, b) in [
+        ((12.0, 1.0), (9.0, 5.5), (15.0, 5.5)),
+        ((12.0, 23.0), (15.0, 18.5), (9.0, 18.5)),
+        ((1.0, 12.0), (5.5, 15.0), (5.5, 9.0)),
+        ((23.0, 12.0), (18.5, 9.0), (18.5, 15.0)),
+    ] {
+        fill(p, r, c, &[tip, a, b]);
+    }
+}
+
+pub fn vca(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 1.6, c, &[(6.0, 4.0), (19.0, 12.0), (6.0, 20.0), (6.0, 4.0)]);
+    line(p, r, 1.6, c, &[(1.0, 12.0), (6.0, 12.0)]);
+    line(p, r, 1.6, c, &[(19.0, 12.0), (23.0, 12.0)]);
+}
+
+pub fn mixer(p: &Painter, r: Rect, c: Color32) {
+    for (x, y) in [(5.0, 8.0), (12.0, 15.0), (19.0, 6.0)] {
+        line(p, r, 1.4, c, &[(x, 3.0), (x, 21.0)]);
+        fill(
+            p,
+            r,
+            c,
+            &[(x - 3.0, y - 2.0), (x + 3.0, y - 2.0), (x + 3.0, y + 2.0), (x - 3.0, y + 2.0)],
+        );
+    }
+}
+
+pub fn steps(p: &Painter, r: Rect, c: Color32) {
+    for (i, h) in [6.0, 12.0, 8.0, 18.0, 10.0].into_iter().enumerate() {
+        let x = 3.0 + i as f32 * 4.0;
+        p.rect_filled(Rect::from_min_max(at(r, x, 21.0 - h), at(r, x + 3.0, 21.0)), 0.0, c);
+    }
+}
+
+pub fn terrain(p: &Painter, r: Rect, c: Color32) {
+    line(
+        p,
+        r,
+        1.6,
+        c,
+        &[(2.0, 20.0), (8.0, 8.0), (12.0, 15.0), (16.0, 5.0), (22.0, 20.0), (2.0, 20.0)],
+    );
+}
+
+pub fn envelope(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 1.7, c, &[(2.0, 20.0), (8.0, 4.0), (13.0, 12.0), (22.0, 20.0)]);
+}
+
+pub fn combine(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 1.6, c, &[(2.0, 5.0), (9.0, 12.0), (2.0, 19.0)]);
+    line(p, r, 1.6, c, &[(9.0, 12.0), (22.0, 12.0)]);
+    p.circle_filled(at(r, 9.0, 12.0), 2.6 * r.width() / 24.0, c);
+}
