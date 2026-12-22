@@ -1,46 +1,43 @@
 //! Rasterises shapes. The canvas is a stack of dried ink: marks are only added.
 
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+};
 
-use crate::mark::Shape;
+use crate::geometry::Step;
+use crate::mark::{Colour, Shape};
 
-pub fn paper(width: u32, height: u32) -> Option<Pixmap> {
+pub fn paper(width: u32, height: u32, [r, g, b]: Colour) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(width, height)?;
-    pixmap.fill(Color::WHITE);
+    pixmap.fill(Color::from_rgba8(r, g, b, 255));
     Some(pixmap)
 }
 
-pub fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32) {
+pub fn draw(pixmap: &mut Pixmap, shape: &Shape, paper: Colour, scale: f32) {
     let mut b = PathBuilder::new();
-    for c in &shape.contours {
-        let Some((&last, &first)) = c.points.last().zip(c.points.first()) else {
-            continue;
-        };
-        if c.smooth {
-            let start = last.lerp(first, 0.5);
-            b.move_to(start.x, start.y);
-            for (i, p) in c.points.iter().enumerate() {
-                let end = p.lerp(c.points[(i + 1) % c.points.len()], 0.5);
-                b.quad_to(p.x, p.y, end.x, end.y);
-            }
-        } else {
-            b.move_to(first.x, first.y);
-            for p in &c.points[1..] {
-                b.line_to(p.x, p.y);
-            }
+    for step in shape.contours.iter().flat_map(|c| c.steps()) {
+        match step {
+            Step::Move(p) => b.move_to(p.x, p.y),
+            Step::Line(p) => b.line_to(p.x, p.y),
+            Step::Curve(c, p) => b.quad_to(c.x, c.y, p.x, p.y),
+            Step::Close => b.close(),
         }
-        b.close();
     }
     let Some(path) = b.finish() else {
         return;
     };
-    let level = shape.ink.level();
+    let [r, g, b] = shape.ink.on(paper);
     let mut paint = Paint { anti_alias: true, ..Default::default() };
-    paint.set_color_rgba8(level, level, level, (shape.opacity * 255.0).round() as u8);
+    paint.set_color_rgba8(r, g, b, (shape.opacity * 255.0).round() as u8);
     let transform = Transform::from_scale(scale, scale);
-    match shape.outline {
+    match shape.line {
         Some(width) => {
-            let stroke = Stroke { width, ..Default::default() };
+            let stroke = Stroke {
+                width,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..Default::default()
+            };
             pixmap.stroke_path(&path, &paint, &stroke, transform, None);
         }
         None => pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None),

@@ -24,12 +24,53 @@ impl Point {
     }
 }
 
-/// A closed outline. A smooth one is drawn as quadratic curves that use the
-/// points as controls and pass through the middle of each side.
+/// An outline. A smooth one is drawn as quadratic curves that use the points as
+/// controls and pass through the middle of each side.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Contour {
     pub points: Vec<Point>,
     pub smooth: bool,
+    pub closed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Move(Point),
+    Line(Point),
+    Curve(Point, Point),
+    Close,
+}
+
+impl Contour {
+    /// The pen movements that draw this contour, the same on screen and in SVG.
+    pub fn steps(&self) -> Vec<Step> {
+        let p = &self.points;
+        let (Some(&first), Some(&last)) = (p.first(), p.last()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(p.len() + 2);
+        match (self.smooth, self.closed) {
+            (true, true) => {
+                out.push(Step::Move(last.lerp(first, 0.5)));
+                out.extend(
+                    (0..p.len()).map(|i| Step::Curve(p[i], p[i].lerp(p[(i + 1) % p.len()], 0.5))),
+                );
+            }
+            (true, false) => {
+                out.push(Step::Move(first));
+                out.extend(p.windows(2).skip(1).map(|w| Step::Curve(w[0], w[0].lerp(w[1], 0.5))));
+                out.push(Step::Line(last));
+            }
+            (false, _) => {
+                out.push(Step::Move(first));
+                out.extend(p[1..].iter().map(|&q| Step::Line(q)));
+            }
+        }
+        if self.closed {
+            out.push(Step::Close);
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

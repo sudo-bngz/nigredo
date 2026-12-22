@@ -1,4 +1,4 @@
-//! Draws the four tools with made-up gestures.
+//! Draws the tools with made-up gestures.
 //! `cargo run --release --example sheet -- 7 docs/sheet.png`
 
 use nigredo::geometry::pt;
@@ -38,7 +38,7 @@ fn main() -> std::io::Result<()> {
         let a = t * std::f32::consts::PI;
         (450.0 + a.sin() * (50.0 + 45.0 * (a * 5.0).cos()), 200.0 - a.cos() * 130.0)
     });
-    add(Tool::Form, 30.0, 0.5, Mirror::LeftRight, c, side);
+    add(Tool::Shape, 30.0, 0.5, Mirror::LeftRight, c, side);
     let c = pt(750.0, 200.0);
     let arc = gesture(60, |t| (660.0 + 180.0 * t, 250.0 - (t * 3.1).sin() * 100.0));
     add(Tool::Blot, 26.0, 0.7, Mirror::Off, c, arc);
@@ -46,5 +46,12 @@ fn main() -> std::io::Result<()> {
     let limb = gesture(60, |t| (1050.0 + 90.0 * (t * 3.0).sin(), 80.0 + 230.0 * t));
     add(Tool::Shard, 22.0, 0.6, Mirror::LeftRight, c, limb);
 
-    std::fs::write(out, export::png(&drawing, (1200.0, 400.0))?)
+    let c = pt(1350.0, 200.0);
+    let whirl = gesture(60, |t| {
+        let a = t * 12.0;
+        (1350.0 + a.cos() * 60.0 * t, 200.0 + a.sin() * 90.0 * t)
+    });
+    add(Tool::Speed, 24.0, 0.3, Mirror::Off, c, whirl);
+
+    std::fs::write(out, export::png(&drawing, (1500.0, 400.0))?)
 }

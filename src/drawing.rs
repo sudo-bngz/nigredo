@@ -1,9 +1,10 @@
 use crate::chance::fresh_seed;
-use crate::mark::{Mark, Shape};
+use crate::mark::{Colour, Mark, Shape};
 
 #[derive(Clone, Debug)]
 pub struct Drawing {
     pub seed: u64,
+    pub paper: Colour,
     pub marks: Vec<Mark>,
 }
 
@@ -15,7 +16,7 @@ impl Default for Drawing {
 
 impl Drawing {
     pub fn with_seed(seed: u64) -> Self {
-        Self { seed, marks: Vec::new() }
+        Self { seed, paper: [255; 3], marks: Vec::new() }
     }
 
     /// Keeps every gesture and gives chance another turn.
