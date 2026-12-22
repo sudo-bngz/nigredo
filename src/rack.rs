@@ -647,7 +647,7 @@ fn colour_of(patch: &Patch, jack: Jack) -> Color32 {
         (Some(Signal::Control), Jack::Out(id, out)) => {
             let sources = patch.modules.iter().filter(|m| m.kind.spec().group == Group::Control);
             let place = sources.map(|m| m.id).position(|other| other == id);
-            CONTROLS[(place.map_or(3, |p| p) + usize::from(out)) % CONTROLS.len()]
+            CONTROLS[(place.unwrap_or(3) + usize::from(out)) % CONTROLS.len()]
         }
         _ => CONTROLS[0],
     }
