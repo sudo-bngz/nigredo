@@ -20,7 +20,7 @@ cargo run --release
 
 On Linux this needs the ALSA headers (`libasound2-dev` on Debian and Ubuntu).
 
-`--seed N` starts from a given seed. `--out DIR` chooses where exports go; the
+`--seed N` starts from a given seed. `--out DIR` chooses where exports go first; the
 default is a `nigredo` folder in your pictures.
 
 ## Play
@@ -64,7 +64,7 @@ strip below shows the options of whatever is active.
 | `x` | foreground or background colour |
 | `t` | opacity: 100, 50 or 15 % |
 | `r` | reroll: the same gestures, with new chance |
-| `e` | export SVG and PNG |
+| `e` | export |
 | `cmd`/`ctrl` `n` | clear; the sheet is gone unless exported |
 | `tab` | hide the toolbar |
 | `h` | help |
@@ -84,6 +84,32 @@ closes the input as soon as nothing uses it.
 macOS asks for the microphone on behalf of the application that started nigredo,
 which is your terminal. If the meter stays still, allow it in System Settings,
 Privacy & Security, Microphone.
+
+### Export
+
+![The export screen, with a preview, the settings and the weight of the file](docs/export.png)
+
+`e` opens the export screen. The preview is the encoded file itself, read back:
+what you see, and the weight you read, are what is saved. `enter` exports, `esc`
+goes back.
+
+| Format | |
+| --- | --- |
+| PNG | exact, transparent, with a limited palette if you want, can move |
+| JPEG | quality, progressive |
+| WebP | quality or lossless, transparent, can move |
+| TIFF | exact, transparent, LZW or ZIP |
+| GIF | 2 to 256 colors, dither, transparent, can move |
+| SVG, PDF | outlines, at any size |
+
+Sizes are in pixels with a print resolution. There are presets for the sheet,
+for Instagram, for screens, for A4 and A3, and for record sleeves and labels.
+Export the whole sheet or only the drawing.
+
+PNG, WebP and GIF can move. **Replay** shows the drawing making itself, gesture
+after gesture. **Boil** loops the same gestures through several seeds.
+
+![A drawing making itself](docs/replay.gif)
 
 There is no undo.
 

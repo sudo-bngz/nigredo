@@ -3,12 +3,12 @@
 use std::sync::Mutex;
 
 use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint, PathBuilder, Pixmap,
-    PixmapMut, Shader, SpreadMode, Stroke, Transform,
+    BlendMode, Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint,
+    PathBuilder, Pixmap, PixmapMut, Shader, SpreadMode, Stroke, Transform,
 };
 
-use crate::geometry::{Bounds, Contour, Point, Step};
-use crate::mark::{Colour, Shape};
+use crate::geometry::{Bounds, Contour, Point, Step, pt};
+use crate::mark::{Colour, Ink, Shape};
 
 pub fn paper(width: u32, height: u32, [r, g, b]: Colour) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(width, height)?;
@@ -16,10 +16,32 @@ pub fn paper(width: u32, height: u32, [r, g, b]: Colour) -> Option<Pixmap> {
     Some(pixmap)
 }
 
+/// Which part of the plane is drawn, how large, and on what.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// The point that lands on the top left corner.
+    pub origin: Point,
+    /// Pixels per point.
+    pub scale: f32,
+    /// `None` for a transparent ground, on which paper ink erases.
+    pub paper: Option<Colour>,
+}
+
+impl View {
+    /// The sheet as it lies on screen.
+    pub fn sheet(paper: Colour, scale: f32) -> Self {
+        Self { origin: pt(0.0, 0.0), scale, paper: Some(paper) }
+    }
+
+    fn row(&self, y: f32) -> f32 {
+        (y - self.origin.y) * self.scale
+    }
+}
+
 /// Draws the shapes in order. The canvas is cut in bands that are painted in
 /// parallel, since a folded and echoed mark can hold thousands of shapes.
-pub fn draw(pixmap: &mut Pixmap, shapes: &[Shape], paper: Colour, scale: f32) {
-    let ready: Vec<Ready> = shapes.iter().map(|s| Ready::new(s, paper, scale)).collect();
+pub fn draw(pixmap: &mut Pixmap, shapes: &[Shape], view: &View) {
+    let ready: Vec<Ready> = shapes.iter().map(|s| Ready::new(s, view)).collect();
     let Some(top) = ready.iter().map(|r| r.top).min_by(f32::total_cmp) else {
         return;
     };
@@ -51,7 +73,7 @@ pub fn draw(pixmap: &mut Pixmap, shapes: &[Shape], paper: Colour, scale: f32) {
             let (top, rows) = (first + i * rows, data.len() / row);
             let Some(mut band) = PixmapMut::from_bytes(data, width, rows as u32) else { break };
             for r in &ready {
-                r.paint(&mut band, top as f32, rows as f32, scale);
+                r.paint(&mut band, top as f32, rows as f32, view);
             }
         }
     };
@@ -73,25 +95,31 @@ struct Ready<'a> {
 }
 
 impl<'a> Ready<'a> {
-    fn new(shape: &'a Shape, paper: Colour, scale: f32) -> Self {
+    fn new(shape: &'a Shape, view: &View) -> Self {
         let margin = shape.margin();
         let contours: Vec<_> = shape
             .contours
             .iter()
             .filter_map(|c| {
                 let b = Bounds::of(c.points.iter().copied())?.grow(margin);
-                Some((b.y0 * scale, b.y1 * scale, c))
+                Some((view.row(b.y0), view.row(b.y1), c))
             })
             .collect();
         let top = contours.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
         let bottom = contours.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
-        let paint = Paint { shader: shader(shape, paper), anti_alias: true, ..Default::default() };
+        let erases = view.paper.is_none() && shape.ink == Ink::Paper;
+        let paint = Paint {
+            shader: shader(shape, view.paper.unwrap_or([0; 3])),
+            blend_mode: if erases { BlendMode::DestinationOut } else { BlendMode::SourceOver },
+            anti_alias: true,
+            ..Default::default()
+        };
         Self { shape, contours, paint, top, bottom }
     }
 
     /// Paints what falls in a band. A closed contour that stays out of the band
     /// has no part in filling it, so only the others are built.
-    fn paint(&self, band: &mut PixmapMut, top: f32, rows: f32, scale: f32) {
+    fn paint(&self, band: &mut PixmapMut, top: f32, rows: f32, view: &View) {
         let within = |from: f32, to: f32| to >= top && from <= top + rows;
         if !within(self.top, self.bottom) {
             return;
@@ -110,7 +138,8 @@ impl<'a> Ready<'a> {
         let Some(path) = b.finish() else {
             return;
         };
-        let transform = Transform::from_scale(scale, scale).post_translate(0.0, -top);
+        let transform = Transform::from_scale(view.scale, view.scale)
+            .post_translate(-view.origin.x * view.scale, view.row(0.0) - top);
         match self.shape.line {
             Some(width) => {
                 let stroke = Stroke {

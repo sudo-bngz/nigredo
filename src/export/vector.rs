@@ -1,50 +1,35 @@
-use std::fmt::Write as _;
-use std::io;
-use std::path::{Path, PathBuf};
+//! Writes outlines rather than pixels.
 
+use std::fmt::Write as _;
+
+use svg2pdf::usvg;
+
+use super::{Error, Options};
 use crate::drawing::Drawing;
 use crate::geometry::Step;
 use crate::mark::Colour;
-use crate::render;
+use crate::render::View;
 
-/// Pixels per point in exported PNG files.
-const PNG_SCALE: f32 = 2.0;
-
-/// Writes the drawing as SVG and PNG, never over an existing file.
-/// Returns the shared path without its extension.
-pub fn save(drawing: &Drawing, size: (f32, f32), dir: &Path) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let name = format!("nigredo-{stamp}-{}", drawing.seed);
-    let stem = (1..)
-        .map(|n| dir.join(if n == 1 { name.clone() } else { format!("{name}-{n}") }))
-        .find(|p| !p.with_extension("svg").exists() && !p.with_extension("png").exists())
-        .expect("an unbounded range always has a free name");
-    std::fs::write(stem.with_extension("svg"), svg(drawing, size))?;
-    std::fs::write(stem.with_extension("png"), png(drawing, size)?)?;
-    Ok(stem)
-}
-
-pub fn png(drawing: &Drawing, (width, height): (f32, f32)) -> io::Result<Vec<u8>> {
-    let pixels = |v: f32| (v * PNG_SCALE).round() as u32;
-    let mut pixmap = render::paper(pixels(width), pixels(height), drawing.paper)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the canvas is empty"))?;
-    let shapes: Vec<_> = drawing.shapes().collect();
-    render::draw(&mut pixmap, &shapes, drawing.paper, PNG_SCALE);
-    pixmap.encode_png().map_err(io::Error::other)
-}
-
-pub fn svg(drawing: &Drawing, (width, height): (f32, f32)) -> String {
+/// Paper ink stays the colour of the paper on a transparent ground: outlines
+/// have no simple way to erase one another.
+pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
+    let (x, y) = (view.origin.x, view.origin.y);
+    let (w, h) = (o.width as f32 / view.scale, o.height as f32 / view.scale);
     let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
-         viewBox=\"0 0 {width} {height}\">\n<desc>nigredo, seed {}</desc>\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n",
-        drawing.seed,
-        hex(drawing.paper)
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" \
+         viewBox=\"{x} {y} {w} {h}\">\n<desc>nigredo, seed {}</desc>\n",
+        o.width, o.height, drawing.seed
     );
+    if let Some(paper) = view.paper {
+        // Writing to a String cannot fail.
+        let _ = writeln!(
+            out,
+            "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"{}\"/>",
+            hex(paper)
+        );
+    }
     for (id, shape) in drawing.shapes().enumerate() {
         let solid = hex(shape.ink.on(drawing.paper));
-        // Writing to a String cannot fail.
         let colour = match shape.fade {
             Some(f) => {
                 let _ = writeln!(
@@ -88,4 +73,11 @@ pub fn svg(drawing: &Drawing, (width, height): (f32, f32)) -> String {
 
 fn hex([r, g, b]: Colour) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+pub fn pdf(drawing: &Drawing, view: &View, o: &Options) -> Result<Vec<u8>, Error> {
+    let tree = usvg::Tree::from_str(&svg(drawing, view, o), &usvg::Options::default())
+        .map_err(Error::from)?;
+    let page = svg2pdf::PageOptions { dpi: o.density.max(1) as f32 };
+    svg2pdf::to_pdf(&tree, svg2pdf::ConversionOptions::default(), page).map_err(Error::from)
 }
