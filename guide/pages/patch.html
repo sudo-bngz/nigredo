@@ -1,7 +1,7 @@
 Patch
 How to build your own instrument with modules and cables, and what every module does.
 <h1>Patch</h1>
-<p class="lead">Press <kbd>space</kbd>. The rack opens with what the toolbar was doing, as modules. Rewire it as you would a modular synth.</p>
+<p class="lead">Press <kbd>space</kbd>. The rack opens with what you have just drawn, as modules. Rewire it as you would a modular synth.</p>
 {{shot:patch|An LFO turns the size of the roots and the hue of their color.}}
 
 <h2 id="signals">Three signals</h2>
@@ -23,9 +23,23 @@ How to build your own instrument with modules and cables, and what every module 
 </ul>
 <p>Modules from <b>+ Module</b>, from the toolbar or from their key arrive already plugged into the chain. A second tool brings a mixer. Controls wait for you to plug them.</p>
 
-<h2 id="wet">The last mark follows</h2>
-<p>While the rack is open, your last mark follows every knob and every cable. Draw another one, and the one before keeps the patch it had. This is how one drawing can hold many instruments.</p>
-<p>The patch goes on drawing after you close the rack, until you choose a tool in the toolbar. <b>Save</b> keeps it as a <code>.patch</code> file.</p>
+<h2 id="several">Several patches</h2>
+{{shot:patches|Two patches on one drawing. Turning Size changes the three black marks at once, and leaves the others alone.}}
+<p>The row at the top of the rack holds your patches, as tabs. Each one is an instrument, with its own knobs, cables and undo. The number beside its name is how many marks it has made.</p>
+<ul>
+<li><b>+</b> adds one: a copy of the one you see, the toolbar, or a preset.</li>
+<li>Click a tab to draw with it, or press <kbd>cmd</kbd> <kbd>1</kbd>, <kbd>cmd</kbd> <kbd>2</kbd> and so on (<kbd>ctrl</kbd> on Linux). This works with the rack closed too, and the strip under the toolbar has the same list.</li>
+<li>Double-click a tab to name it. Its cross removes it, and undo brings it back. Its marks stay on the sheet.</li>
+</ul>
+
+<h2 id="follow">What a knob changes</h2>
+<p>Every mark remembers the patch that made it. The switch <b>Knobs change</b> decides who follows:</p>
+<ul>
+<li><b>one mark</b>: your last one, as long as it was made with this patch. The marks before it stay as they are, so you can turn a knob between two strokes and get a family of marks.</li>
+<li><b>all its marks</b>: every mark that this patch made, on all the layers that are not locked. Take a new preset, and all of them change.</li>
+</ul>
+<p>To go back to an older mark, click <b>Pick a mark</b>, then click it on the sheet. Or hold <kbd>alt</kbd> and click it at any time, even with the rack closed. Its patch comes back as it was for that mark, and the mark follows it.</p>
+<p>The patch goes on drawing after you close the rack, until you choose a tool in the toolbar. <b>Save</b> in the rack keeps one patch as a <code>.patch</code> file, for other drawings. The drawing itself keeps all of them.</p>
 
 <h2 id="clocks">Clocks</h2>
 <p>LFO, Sequencer and Chance each have a clock:</p>

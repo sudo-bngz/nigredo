@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use crate::chance::fresh_seed;
+use crate::geometry::{Bounds, Point, pt};
 use crate::layer::{Layer, Placed};
 use crate::mark::{Colour, Mark, Shape};
+use crate::render::{self, View};
 use crate::track::Excerpt;
 
 /// The moment of the film. A still drawing stays at 0.
@@ -89,7 +91,7 @@ impl Drawing {
     pub fn draw(&mut self, mark: Mark) {
         let id = self.next_id();
         if let Some(layer) = self.layers.get_mut(self.active) {
-            layer.marks.push(Placed { id, mark: Arc::new(mark) });
+            layer.marks.push(Placed { id, maker: None, mark: Arc::new(mark) });
         }
     }
 
@@ -110,6 +112,32 @@ impl Drawing {
     /// The layers that are seen.
     pub fn visible(&self) -> impl Iterator<Item = &Layer> {
         self.layers.iter().filter(|l| l.visible)
+    }
+
+    /// Whether a mark has ink around this point. Paper ink counts too.
+    pub fn touches(&self, placed: &Placed, at: Point) -> bool {
+        const SIDE: u32 = 9;
+        let shapes = placed.mark.expand_at(self.scene(self.clock), placed.id);
+        let near = |b: Bounds| {
+            let reach = SIDE as f32;
+            at.x > b.x0 - reach && at.x < b.x1 + reach && at.y > b.y0 - reach && at.y < b.y1 + reach
+        };
+        let shapes: Vec<Shape> =
+            shapes.into_iter().filter(|s| s.bounds().is_some_and(near)).collect();
+        let Some(mut spot) = tiny_skia::Pixmap::new(SIDE, SIDE) else {
+            return false;
+        };
+        let half = SIDE as f32 / 2.0;
+        let origin = pt(at.x - half, at.y - half);
+        // With a paper, paper ink is an ink like another.
+        render::draw(&mut spot, &shapes, &View { origin, scale: 1.0, paper: Some(self.paper) });
+        spot.pixels().iter().any(|p| p.alpha() > 20)
+    }
+
+    /// The space that a mark takes.
+    pub fn bounds(&self, placed: &Placed) -> Option<Bounds> {
+        let shapes = placed.mark.expand_at(self.scene(self.clock), placed.id);
+        shapes.iter().filter_map(Shape::bounds).reduce(Bounds::union)
     }
 
     /// Keeps every gesture and gives chance another turn.

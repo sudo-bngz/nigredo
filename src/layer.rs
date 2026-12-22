@@ -62,6 +62,8 @@ pub struct Placed {
     /// What chance knows the mark by. It never changes, so that removing or
     /// moving other marks leaves this one as it is. It grows with time.
     pub id: usize,
+    /// The patch it was made with, among those of the rack, for it to follow.
+    pub maker: Option<u32>,
     /// Shared, for the history to cost little.
     pub mark: Arc<Mark>,
 }

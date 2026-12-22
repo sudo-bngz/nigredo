@@ -1,6 +1,5 @@
 //! The panel of the layers.
 
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::{
@@ -479,9 +478,4 @@ impl History {
         to.push(now);
         Some(then)
     }
-}
-
-/// The marks of a layer, for one of them to change.
-pub fn last_mark(d: &mut Drawing) -> Option<&mut nigredo::Mark> {
-    d.layers[d.active].marks.last_mut().map(|p| Arc::make_mut(&mut p.mark))
 }

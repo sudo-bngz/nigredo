@@ -4,7 +4,7 @@ use std::sync::Arc;
 use nigredo::film::Stage;
 use nigredo::geometry::{Bounds, pt};
 use nigredo::patch::PRESETS;
-use nigredo::project::{Cue, Hand, Paper, Project};
+use nigredo::project::{Cue, Hand, Paper, Project, Stand};
 use nigredo::render::View;
 use nigredo::{Blend, Clock, Drawing, Ink, Layer, Mark, Patch, Sample, Settings, Tool};
 
@@ -38,13 +38,23 @@ fn project() -> Project {
     d.layers.push(Layer { visible: false, locked: true, ..Layer::new("Hidden") });
     // The numbers of the marks are not always in a row.
     d.layers[0].marks.remove(0);
+    d.layers[1].marks[0].maker = Some(7);
     d.clock = Clock { now: 0.0, length: 7.742 };
     Project {
         drawing: d,
         place: Bounds { x0: -20.5, y0: 3.0, x1: 691.0, y1: 1268.25 },
         sheet: Some(Paper { name: "Reel".into(), width: 1080, height: 1920, density: 72 }),
         cue: None,
-        hand: Hand { patch: shared, playing: true, colour: [1, 2, 3], ..Hand::default() },
+        hand: Hand {
+            patches: vec![
+                Stand { id: 7, name: Some("Veines".into()), patch: shared },
+                Stand { id: 3, name: None, patch: Arc::new((PRESETS[9].make)()) },
+            ],
+            at: 1,
+            playing: true,
+            colour: [1, 2, 3],
+            ..Hand::default()
+        },
     }
 }
 
@@ -64,7 +74,7 @@ fn a_file_brings_the_same_drawing_back() {
         assert_eq!((&a.name, a.visible, a.locked), (&b.name, b.visible, b.locked));
         assert_eq!((a.opacity, a.blend, a.marks.len()), (b.opacity, b.blend, b.marks.len()));
         for (a, b) in a.marks.iter().zip(&b.marks) {
-            assert_eq!((a.id, a.mark.settings), (b.id, b.mark.settings));
+            assert_eq!((a.id, a.maker, a.mark.settings), (b.id, b.maker, b.mark.settings));
             // To the last bit: chance would make something else of any other.
             assert_eq!((&a.mark.samples, a.mark.centre), (&b.mark.samples, b.mark.centre));
             assert_eq!(a.mark.patch, b.mark.patch);
@@ -73,10 +83,11 @@ fn a_file_brings_the_same_drawing_back() {
     assert_eq!(picture(a), picture(b));
     assert_eq!((back.place, &back.sheet), (p.place, &p.sheet));
     assert_eq!((back.hand.playing, back.hand.colour), (true, [1, 2, 3]));
-    assert_eq!(back.hand.patch, p.hand.patch);
+    assert_eq!((&back.hand.patches, back.hand.at), (&p.hand.patches, 1));
     // The patch that is shared is written once, and shared again.
-    assert_eq!(text.matches("\"modules\"").count(), 1);
-    assert!(Arc::ptr_eq(b.layers[0].marks[0].mark.patch.as_ref().unwrap(), &back.hand.patch));
+    assert_eq!(text.matches("\"modules\"").count(), 2);
+    let marked = b.layers[0].marks[0].mark.patch.as_ref().unwrap();
+    assert!(Arc::ptr_eq(marked, &back.hand.patches[0].patch));
     // Saving what was opened gives the same file.
     assert_eq!(back.to_text(None), text);
 }
@@ -127,6 +138,13 @@ fn bad_files_are_refused_or_repaired() {
     let newer = Project::from_text("{\"nigredo\": 99}", None).unwrap_err();
     assert!(newer.contains("newer"), "{newer}");
     assert!(Project::open(Path::new("/nowhere/at/all.nigredo")).is_err());
+
+    // A file of the first version, which knew one patch.
+    let first = r#"{"nigredo":1,"seed":4,"paper":[9,9,9],"layers":[],"place":[0,0,9,9],"patches":[
+        {"modules":[{"id":0,"kind":"Hand","off":false,"knobs":[],"switches":[]}],"cables":[]}],
+        "hand":{"settings":{},"colour":[5,5,5],"patch":0,"playing":true}}"#;
+    let hand = Project::from_text(first, None).unwrap().hand;
+    assert!(hand.patches.len() == 1 && hand.at == 0 && hand.playing);
 
     // The least there can be.
     let least = r#"{"nigredo":1,"seed":4,"paper":[9,9,9],"layers":[],"place":[0,0,0,0]}"#;

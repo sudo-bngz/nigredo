@@ -6,20 +6,23 @@ use eframe::egui::{
     Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, TouchPhase, Ui, ViewportCommand,
     pos2, vec2,
 };
-use nigredo::geometry::{Bounds, Station, pt};
+use nigredo::geometry::{Bounds, Point, Station, pt};
 use nigredo::patch::{Family, Kind, Preset};
 use nigredo::project::{Cue, EXTENSION, Hand, Paper, Project};
 use nigredo::render::View;
 use nigredo::track::{Excerpt, Track};
-use nigredo::{Clock, Colour, Drawing, Ink, Layer, Mark, Patch, Sample, Settings, Shape, Tool};
+use nigredo::{
+    Clock, Colour, Drawing, Ink, Layer, Mark, Patch, Placed, Sample, Settings, Shape, Tool,
+};
 
+use crate::bench::Bench;
 use crate::ear::Ear;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
 use crate::files::{Files, Print};
-use crate::layers::{self, History, Moment, Panel, last_mark};
+use crate::layers::{self, History, Moment, Panel};
 use crate::music::{Music, OUTLINE};
 use crate::projector::Projector;
-use crate::rack::{Live, Rack};
+use crate::rack::{Follows, Live, Rack, Tabs, Wish};
 use crate::sheet::{self, Sheet};
 use crate::surface::{Plates, Surface};
 use crate::toolbar::{Affect, PRESSED};
@@ -51,6 +54,8 @@ tab          hide the toolbar
 h            this help
 
 cmd/ctrl z   undo, and shift to redo (cables in the rack)
+alt click    pick a mark and its patch
+cmd/ctrl 1   first patch, 2 for the second...
 cmd/ctrl l   layers, and shift n for a new one";
 
 /// What plays on the sheet.
@@ -83,6 +88,7 @@ pub struct App {
     pub files: Files,
     /// What the person has to answer first.
     question: Option<Question>,
+    ctx: Context,
     /// The track of a drawing that was opened, while it is read or when it was
     /// not found.
     cue: Option<Cue>,
@@ -117,13 +123,22 @@ pub struct App {
     /// Takes the whole window while it is open.
     export: Option<ExportScreen>,
     /// What the rack holds, whether or not it is what draws.
-    pub patch: Arc<Patch>,
+    pub bench: Bench,
     /// Whether marks are made by the patch rather than by the toolbar.
     pub playing: bool,
     pub rack_open: bool,
     rack: Rack,
-    /// The patch as the toolbar last made it: replaced as long as it is untouched.
-    untouched: Option<Arc<Patch>>,
+    /// The patch that is making the wet mark.
+    maker: Option<u32>,
+    /// A mark that was picked on the sheet, by its layer and its place in it. It
+    /// follows the patch instead of the last one.
+    picked: Option<(usize, usize)>,
+    /// The next click on the sheet picks a mark.
+    picking: bool,
+    /// Shows where the picked mark is, since that moment.
+    flash: Option<(Bounds, f64)>,
+    /// Draws the sheet while a knob turns many marks at once.
+    tuner: Option<(Projector, Arc<Drawing>)>,
     /// The last mark is still wet, and follows the patch.
     pending: bool,
     /// The film: `None` while the sheet is still.
@@ -163,6 +178,7 @@ impl App {
             plates: Plates::default(),
             panel: Panel::default(),
             history: History::default(),
+            ctx: cc.egui_ctx.clone(),
             question: files.lost().map(Question::Lost),
             files,
             cue: None,
@@ -184,11 +200,15 @@ impl App {
             last_frame: 0.0,
             habits: Habits::new(out),
             export: None,
-            patch: Arc::default(),
+            bench: Bench::default(),
             playing: false,
             rack_open: false,
             rack: Rack::default(),
-            untouched: Some(Arc::default()),
+            maker: None,
+            picked: None,
+            picking: false,
+            flash: None,
+            tuner: None,
             pending: false,
             film: None,
             length: 8.0,
@@ -209,6 +229,13 @@ impl App {
         let (tempo, bars) = (self.music.tempo, self.music.bars);
         Print {
             layers: d.layers.clone(),
+            // One that nobody touched comes and goes with the toolbar.
+            patches: self.bench.stands()[..]
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !(self.bench.fresh && *i == self.bench.at()))
+                .map(|(_, s)| s.clone())
+                .collect(),
             seed: d.seed,
             paper: d.paper,
             sheet: self.sheet,
@@ -242,7 +269,8 @@ impl App {
             hand: Hand {
                 settings: self.settings,
                 colour: self.colour,
-                patch: self.patch.clone(),
+                patches: self.bench.stands().to_vec(),
+                at: self.bench.at(),
                 playing: self.playing,
             },
         }
@@ -337,9 +365,11 @@ impl App {
         self.adrift = self.sheet.is_none();
         self.settings = project.hand.settings;
         self.colour = project.hand.colour;
-        self.patch = project.hand.patch;
+        let all = self.bench.all;
+        self.bench = Bench::of(project.hand.patches, project.hand.at);
+        self.bench.all = all;
+        self.rack.forget();
         self.playing = project.hand.playing;
-        self.untouched = None;
         self.cue = project.cue;
         match &self.cue {
             Some(Cue { track: Some(track), .. }) => self.music.open(ctx, track.clone()),
@@ -351,7 +381,11 @@ impl App {
 
     fn keys(&mut self, ui: &Ui) {
         // An open menu, such as the colour picker, may be taking text.
-        if Popup::is_any_open(ui.ctx()) || self.panel.types() || self.question.is_some() {
+        if Popup::is_any_open(ui.ctx())
+            || self.panel.types()
+            || self.rack.types()
+            || self.question.is_some()
+        {
             return;
         }
         // Before the letters, which would take them.
@@ -379,6 +413,9 @@ impl App {
             } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo(true);
             }
+        }
+        if let Some(i) = number(ui) {
+            self.choose_patch(i);
         }
         // Letters and arrows only: digits and brackets move between layouts.
         let hit = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -459,9 +496,13 @@ impl App {
             self.toggle_rack();
         }
         if self.rack_open && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
-            let mut patch = (*self.patch).clone();
-            self.rack.undo(&mut patch);
-            self.repatch(patch);
+            if self.bench.can_restore() {
+                self.restore_patch();
+            } else {
+                let mut patch = (**self.bench.patch()).clone();
+                self.rack.undo(&mut patch);
+                self.repatch(patch);
+            }
         }
         // These replace the sheet, so they wait for the hand to lift.
         if self.wet.is_none() {
@@ -491,7 +532,7 @@ impl App {
         });
         // The projector takes over: the sheet is drawn again when it ends.
         self.surface = None;
-        if !self.drawing.moves() && !(self.playing && self.patch.moves()) {
+        if !self.drawing.moves() && !(self.playing && self.bench.patch().moves()) {
             self.note = if self.drawing.excerpt.is_some() {
                 "Nothing moves to the music yet: in the rack (Space), add a Track \
                  and plug its Kick into a knob, then draw."
@@ -695,7 +736,7 @@ impl App {
     }
 
     fn add_module(&mut self, kind: Kind) {
-        let mut patch = (*self.patch).clone();
+        let mut patch = (**self.bench.patch()).clone();
         patch.insert(kind);
         self.repatch(patch);
     }
@@ -709,23 +750,151 @@ impl App {
             self.settle();
             return;
         }
-        if !self.playing && self.untouched.as_ref() == Some(&self.patch) {
-            self.patch = Arc::new(Patch::from_settings(&self.settings));
-            self.untouched = Some(self.patch.clone());
+        if !self.playing {
+            // What the toolbar has just drawn goes on in the rack, beside the
+            // patches that are there.
+            let layer = &self.drawing.layers[self.drawing.active];
+            let drew = layer.marks.last().is_some_and(|p| p.mark.patch.is_none());
+            let patch = Arc::new(Patch::from_settings(&self.settings));
+            let id = self.bench.id();
+            let used = self.drawing.placed().any(|p| p.maker == Some(id));
+            if self.bench.fresh && !used {
+                self.bench.put(patch);
+                self.bench.fresh = true;
+            } else if drew {
+                match self.bench.find(|s| s.patch == patch) {
+                    Some(i) => self.bench.choose(i),
+                    None => self.bench.add(patch, None),
+                }
+            }
         }
         self.playing = true;
-        self.rack.start(&self.patch);
-        // A mark made with this very patch is still in its hands.
-        let own = |m: &Mark| match &m.patch {
-            Some(patch) => *patch == self.patch,
-            None => Patch::from_settings(&m.settings) == *self.patch,
-        };
-        self.pending =
-            self.drawing.layers[self.drawing.active].marks.last().is_some_and(|p| own(&p.mark));
+        self.take_patch();
+    }
+
+    /// Turns the rack to the patch in the hand. The last mark follows it if it
+    /// was made with it.
+    fn take_patch(&mut self) {
+        self.rack.start(self.bench.id(), self.bench.patch());
+        self.picked = None;
+        self.pending = false;
+        if !self.rack_open {
+            return;
+        }
+        let id = self.bench.id();
+        let patch = self.bench.patch().clone();
+        let layer = &mut self.drawing.layers[self.drawing.active];
+        if let Some(last) = layer.marks.last_mut().filter(|_| !layer.locked && layer.visible) {
+            let same = match &last.mark.patch {
+                Some(own) => *own == patch,
+                None => Patch::from_settings(&last.mark.settings) == *patch,
+            };
+            if same && last.maker.is_none() {
+                last.maker = Some(id);
+            }
+            self.pending = same && last.maker == Some(id);
+        }
         if self.pending {
             // It has to be wet again.
             self.surface = None;
         }
+    }
+
+    pub fn choose_patch(&mut self, i: usize) {
+        if self.wet.is_some() || i >= self.bench.stands().len() {
+            return;
+        }
+        self.settle();
+        self.bench.choose(i);
+        self.playing = true;
+        self.take_patch();
+    }
+
+    fn add_patch(&mut self, patch: Patch, name: Option<String>) {
+        self.settle();
+        self.bench.add(Arc::new(patch), name);
+        self.playing = true;
+        self.take_patch();
+    }
+
+    fn restore_patch(&mut self) {
+        self.settle();
+        if self.bench.restore() {
+            self.take_patch();
+        }
+    }
+
+    /// Takes the mark that is seen at this point, with its patch, wherever it is.
+    fn pick(&mut self, ctx: &Context, at: Point) {
+        self.picking = false;
+        let found = self.drawing.layers.iter().enumerate().rev().find_map(|(l, layer)| {
+            if !layer.visible || layer.locked {
+                return None;
+            }
+            let hit = |p: &Placed| self.drawing.touches(p, at);
+            layer.marks.iter().rposition(hit).map(|i| (l, i))
+        });
+        let Some((l, i)) = found else {
+            self.note = "There is no mark there. Marks of a locked layer cannot be picked.".into();
+            return;
+        };
+        self.settle();
+        self.note.clear();
+        let placed = &self.drawing.layers[l].marks[i];
+        let patch = match &placed.mark.patch {
+            Some(patch) => patch.clone(),
+            None => Arc::new(Patch::from_settings(&placed.mark.settings)),
+        };
+        let bounds = self.drawing.bounds(placed);
+        // Its own patch as it is, or one that is the same, or another one
+        // beside its own, which has changed since.
+        let own = self.bench.find(|s| Some(s.id) == placed.maker);
+        let same = |i: &usize| self.bench.stands()[*i].patch == patch;
+        match own.filter(same).or_else(|| self.bench.find(|s| s.patch == patch)) {
+            Some(i) => self.bench.choose(i),
+            None => {
+                let name = own.and_then(|i| self.bench.stands()[i].name.clone());
+                if let Some(own) = own {
+                    self.bench.choose(own);
+                }
+                self.bench.add(patch, name);
+            }
+        }
+        self.drawing.layers[l].marks[i].maker = Some(self.bench.id());
+        if self.drawing.active != l {
+            self.drawing.active = l;
+            self.surface = None;
+        }
+        self.rack_open = true;
+        self.playing = true;
+        self.take_patch();
+        if i + 1 < self.drawing.layers[l].marks.len() {
+            // Not the last one, which `take_patch` may have taken.
+            self.pending = false;
+            self.picked = Some((l, i));
+            self.surface = None;
+        }
+        self.flash = bounds.map(|b| (b, ctx.input(|i| i.time)));
+        ctx.request_repaint();
+    }
+
+    /// The marks that change with the patch in the hand.
+    fn followers(&self) -> Vec<(usize, usize)> {
+        let active = self.drawing.active;
+        let last = self.drawing.layers[active].marks.len().checked_sub(1);
+        if self.bench.all {
+            let id = Some(self.bench.id());
+            let open = self.drawing.layers.iter().enumerate().filter(|(_, l)| !l.locked);
+            let mine = open.flat_map(|(l, layer)| {
+                let marks = layer.marks.iter().enumerate();
+                marks.filter(|(_, p)| p.maker == id).map(move |(i, _)| (l, i))
+            });
+            return mine.collect();
+        }
+        let picked = self.picked.filter(|&(l, i)| {
+            self.drawing.layers.get(l).is_some_and(|l| i < l.marks.len() && !l.locked)
+        });
+        picked.or(last.filter(|_| self.pending).map(|i| (active, i))).into_iter().collect()
     }
 
     pub fn leave_patch(&mut self) {
@@ -734,26 +903,67 @@ impl App {
         self.playing = false;
     }
 
-    /// Takes a new state of the patch, and shows it on the wet mark.
+    /// Takes a new state of the patch, and shows it on the marks that follow it.
     fn repatch(&mut self, patch: Patch) {
-        if patch == *self.patch {
+        if patch == **self.bench.patch() {
             return;
         }
-        self.patch = Arc::new(patch);
-        if !self.pending {
+        let patch = Arc::new(patch);
+        self.bench.put(patch.clone());
+        let followers = self.followers();
+        let last = self.drawing.layers[self.drawing.active].marks.len().checked_sub(1);
+        let wet = self.pending && last.is_some_and(|i| followers == [(self.drawing.active, i)]);
+        if followers.is_empty() {
             return;
         }
-        if let Some(last) = last_mark(&mut self.drawing) {
-            last.patch = Some(self.patch.clone());
+        if !wet && self.tuner.is_none() {
+            // The marks may have had patches of their own until now.
+            self.remember();
+        }
+        for (l, i) in followers {
+            let mark = &mut self.drawing.layers[l].marks[i].mark;
+            Arc::make_mut(mark).patch = Some(patch.clone());
         }
         self.changed();
         if self.film.is_some() {
+            return;
+        }
+        if !wet {
+            self.tune();
             return;
         }
         let shapes = self.last_shapes();
         if let Some(surface) = &mut self.surface {
             surface.show_wet(&shapes);
         }
+    }
+
+    /// Many marks change at once: another thread draws them until the hand rests.
+    fn tune(&mut self) {
+        let copy = Arc::new(self.drawing.clone());
+        match &mut self.tuner {
+            Some((_, drawing)) => *drawing = copy,
+            None => self.tuner = Some((Projector::new(self.ctx.clone()), copy)),
+        }
+    }
+
+    /// Shows what the tuner draws. Returns whether it has the sheet.
+    fn show_tuned(&mut self, ui: &Ui) -> bool {
+        if self.tuner.is_some() && !ui.input(|i| i.pointer.any_down()) {
+            self.tuner = None;
+            self.surface = None;
+        }
+        let Some((projector, drawing)) = &mut self.tuner else {
+            return false;
+        };
+        let sheet = (self.canvas.size(), self.place);
+        let frame = projector.show(ui.ctx(), drawing, drawing.clock, None, sheet, true);
+        let Some(texture) = frame else {
+            return false;
+        };
+        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(texture.id(), self.canvas, whole, Color32::WHITE);
+        true
     }
 
     fn last_shapes(&self) -> Vec<Shape> {
@@ -764,6 +974,7 @@ impl App {
 
     /// Lets the last mark dry: it no longer follows the patch.
     pub fn settle(&mut self) {
+        self.picked = None;
         if std::mem::take(&mut self.pending) && self.film.is_none() {
             let shapes = self.last_shapes();
             if let Some(surface) = &mut self.surface {
@@ -785,16 +996,53 @@ impl App {
         let clock = self.drawing.clock;
         let runs = self.film.as_ref().is_some_and(|f| f.runs);
         let excerpt = self.drawing.excerpt.clone();
-        let follows = self.pending;
+        let follows = match self.followers().len() {
+            _ if self.bench.all => Follows::All(self.followers().len()),
+            0 => Follows::Nothing,
+            _ if self.picked.is_some() => Follows::Picked,
+            _ => Follows::Last,
+        };
+        let mut counts = std::collections::HashMap::new();
+        for placed in self.drawing.placed() {
+            *counts.entry(placed.maker).or_insert(0) += 1;
+        }
+        let names = self.bench.names().into_iter().zip(self.bench.stands());
+        let tabs = Tabs {
+            list: names.map(|(n, s)| (n, counts.get(&Some(s.id)).copied().unwrap_or(0))).collect(),
+            at: self.bench.at(),
+            all: self.bench.all,
+            picking: self.picking,
+            restores: self.bench.can_restore(),
+        };
         let live = Live { now, clock, runs, follows, seed: self.drawing.seed, excerpt };
-        let mut patch = (*self.patch).clone();
-        let answer = self.rack.show(ui, canvas, &mut patch, &live, &self.settings);
+        let mut patch = (**self.bench.patch()).clone();
+        let answer = self.rack.show(ui, canvas, &mut patch, &tabs, &live, &self.settings);
         self.repatch(patch);
         if let Some(note) = answer.note {
             self.note = note;
         }
         if let Some(preset) = answer.preset {
+            self.bench.rename(self.bench.at(), preset.name);
             self.begin(ui, preset);
+        }
+        match answer.wish {
+            Some(Wish::Choose(i)) => self.choose_patch(i),
+            Some(Wish::Add(patch, preset)) => {
+                self.add_patch(patch, preset.map(|p| p.name.to_owned()));
+                if let Some(preset) = preset {
+                    self.begin(ui, preset);
+                }
+            }
+            Some(Wish::Rename(i, name)) => self.bench.rename(i, &name),
+            Some(Wish::Remove(i)) => {
+                self.settle();
+                self.bench.remove(i);
+                self.take_patch();
+            }
+            Some(Wish::Restore) => self.restore_patch(),
+            Some(Wish::All(all)) => self.bench.all = all,
+            Some(Wish::Pick) => self.picking = !self.picking,
+            None => {}
         }
         if answer.close {
             self.toggle_rack();
@@ -857,7 +1105,7 @@ impl App {
     /// Opens or closes the audio input to match what is in use.
     fn listen(&mut self, ui: &Ui) {
         let wanted = if self.playing {
-            self.patch.uses(Kind::Mic) || self.patch.uses(Kind::Sound)
+            self.bench.patch().uses(Kind::Mic) || self.bench.patch().uses(Kind::Sound)
         } else {
             self.settings.tool == Tool::Mic || self.settings.sound > 0.0
         };
@@ -902,6 +1150,7 @@ impl App {
     /// Something changed in the layers: they are laid again on the sheet.
     pub fn redraw_layers(&mut self) {
         self.pending = false;
+        self.picked = None;
         self.surface = None;
         self.changed();
     }
@@ -1028,8 +1277,18 @@ impl App {
                     };
                 }
                 Event::PointerButton {
-                    pos, button: PointerButton::Primary, pressed: true, ..
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
                 } if hovered && self.wet.is_none() => {
+                    if self.picking || modifiers.alt {
+                        let at = self.on_sheet(pos);
+                        self.pick(ui.ctx(), at);
+                        continue;
+                    }
+                    self.maker = self.playing.then(|| self.bench.id());
                     self.settle();
                     let layer = &self.drawing.layers[self.drawing.active];
                     if layer.locked || !layer.visible {
@@ -1042,7 +1301,7 @@ impl App {
                     }
                     self.wet = Some(Mark {
                         settings: self.settings,
-                        patch: self.playing.then(|| self.patch.clone()),
+                        patch: self.playing.then(|| self.bench.patch().clone()),
                         samples: Vec::new(),
                         centre: sheet::centre(self.place),
                     });
@@ -1090,13 +1349,19 @@ impl App {
         }
     }
 
+    /// The point of the plane under this one of the window.
+    fn on_sheet(&self, pos: Pos2) -> Point {
+        let zoom = self.canvas.width() / (self.place.x1 - self.place.x0);
+        let at = (pos - self.canvas.min) / zoom;
+        pt(at.x + self.place.x0, at.y + self.place.y0)
+    }
+
     fn sample(&mut self, pos: Pos2, time: f64) {
         let sound = self.level();
+        let at = self.on_sheet(pos);
         if let Some(mark) = &mut self.wet {
-            let zoom = self.canvas.width() / (self.place.x1 - self.place.x0);
-            let at = (pos - self.canvas.min) / zoom + vec2(self.place.x0, self.place.y0);
             mark.samples.push(Sample {
-                at: pt(at.x, at.y),
+                at,
                 time: time as f32,
                 pressure: tablet::pressure().or(self.touch_force),
                 sound,
@@ -1110,6 +1375,11 @@ impl App {
         };
         self.remember();
         self.drawing.draw(mark);
+        let layer = &mut self.drawing.layers[self.drawing.active];
+        if let Some(last) = layer.marks.last_mut() {
+            last.maker = self.maker;
+        }
+        self.picked = None;
         self.changed();
         // With the rack open the mark waits, to follow what is done there.
         self.pending = self.rack_open;
@@ -1194,6 +1464,28 @@ impl App {
         self.surface = None;
     }
 
+    /// A frame around the mark that was picked, for a moment.
+    fn show_picked(&mut self, ui: &Ui) {
+        const LASTS: f64 = 1.4;
+        let Some((b, since)) = self.flash else {
+            return;
+        };
+        let gone = (ui.input(|i| i.time) - since) / LASTS;
+        if gone >= 1.0 {
+            self.flash = None;
+            return;
+        }
+        let zoom = self.canvas.width() / (self.place.x1 - self.place.x0);
+        let at =
+            |x: f32, y: f32| self.canvas.min + vec2(x - self.place.x0, y - self.place.y0) * zoom;
+        let r = Rect::from_min_max(at(b.x0, b.y0), at(b.x1, b.y1)).expand(5.0);
+        let ink = Color32::from_rgb(222, 170, 48).gamma_multiply(1.0 - (gone as f32).powi(3));
+        let line = egui::Stroke::new(2.0, ink);
+        let clip = ui.painter().with_clip_rect(self.canvas);
+        clip.rect_stroke(r, 3.0, line, egui::StrokeKind::Outside);
+        ui.ctx().request_repaint();
+    }
+
     fn show_canvas(&mut self, ui: &mut Ui) {
         let (table, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
         // The toolbar floats over the sheet, so hiding it moves nothing.
@@ -1221,8 +1513,11 @@ impl App {
             scale: pixels[0] as f32 / (self.place.x1 - self.place.x0),
             paper: Some(self.drawing.paper),
         };
+        // Before anything is drawn again, for a mark that a knob still turns.
+        let turning = self.tuner.is_some() && ui.input(|i| i.pointer.any_down());
         if self.film.is_none()
             && self.wet.is_none()
+            && !turning
             && !self.surface.as_ref().is_some_and(|s| s.fits(pixels, &view))
         {
             self.redraw(ui, pixels, view);
@@ -1240,11 +1535,19 @@ impl App {
             let place = Rect::from_min_size(self.canvas.min, size);
             ui.painter().image(surface.texture().id(), place, whole, Color32::WHITE);
         }
+        if self.film.is_none() {
+            self.show_tuned(ui);
+        } else {
+            self.tuner = None;
+        }
+        self.show_picked(ui);
         if self.guides {
             sheet::guides(ui.painter(), self.canvas, self.sheet);
         }
         if open && response.contains_pointer() {
-            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            let picks = self.picking || ui.input(|i| i.modifiers.alt);
+            let icon = if picks { CursorIcon::PointingHand } else { CursorIcon::Crosshair };
+            ui.ctx().set_cursor_icon(icon);
         }
         if self.help {
             let galley =
@@ -1425,6 +1728,33 @@ impl eframe::App for App {
             self.files.leave_aside(&project);
         }
     }
+}
+
+/// The place of the digit pressed with Cmd or Ctrl. It is the key that counts, not
+/// what it types: French keyboards have other signs there.
+fn number(ui: &Ui) -> Option<usize> {
+    const DIGITS: [Key; 9] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            Event::Key { key, physical_key, pressed: true, modifiers, .. }
+                if modifiers.command && !modifiers.shift && !modifiers.alt =>
+            {
+                let key = physical_key.unwrap_or(*key);
+                DIGITS.iter().position(|d| *d == key)
+            }
+            _ => None,
+        })
+    })
 }
 
 fn next_tone(opacity: f32) -> f32 {

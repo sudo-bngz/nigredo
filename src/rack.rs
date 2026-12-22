@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use eframe::egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Id, Label, Layout, Painter, Popup, Pos2, Rect,
-    Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Label, Layout, Painter,
+    Popup, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit,
+    Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use nigredo::geometry::{Station, pt};
 use nigredo::patch::{self, Family, Group, Input, Kind, Module, PRESETS, Patch, Preset, Signal};
@@ -28,6 +28,8 @@ const COLUMNS: [&[Family]; 5] = [
 ];
 
 const HEAD: f32 = 34.0;
+/// The height of the row of the patches.
+const TABS: f32 = 30.0;
 /// The height of a module.
 const PANEL: f32 = 236.0;
 const RAIL: f32 = 9.0;
@@ -108,15 +110,49 @@ pub struct Live {
     /// The moment of the film.
     pub clock: Clock,
     pub runs: bool,
-    /// Whether the last mark follows the patch.
-    pub follows: bool,
+    /// What follows the patch.
+    pub follows: Follows,
     pub seed: u64,
     /// The music, if there is any.
     pub excerpt: Option<Excerpt>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Follows {
+    Nothing,
+    /// The last mark.
+    Last,
+    /// The one that was picked on the sheet.
+    Picked,
+    /// All those that the patch has made.
+    All(usize),
+}
+
+/// What the row of the patches shows.
+pub struct Tabs {
+    /// Their names, and how many marks each has made.
+    pub list: Vec<(String, usize)>,
+    pub at: usize,
+    pub all: bool,
+    /// The next click on the sheet picks a mark.
+    pub picking: bool,
+    /// Undo brings a patch back.
+    pub restores: bool,
+}
+
+pub enum Wish {
+    Choose(usize),
+    Add(Patch, Option<&'static Preset>),
+    Rename(usize, String),
+    Remove(usize),
+    Restore,
+    All(bool),
+    Pick,
+}
+
 #[derive(Default)]
 pub struct Answer {
+    pub wish: Option<Wish>,
     pub close: bool,
     pub note: Option<String>,
     /// The preset that was just chosen.
@@ -131,6 +167,17 @@ pub struct Rack {
     /// The module being moved along the rail.
     moving: Option<u32>,
     /// The patch at rest, and the ones before it.
+    trace: Trace,
+    /// Those of the other patches, by their numbers.
+    traces: HashMap<u32, Trace>,
+    /// The number of the patch that is shown.
+    on: u32,
+    /// The patch whose name is being typed, and that name.
+    renaming: Option<(usize, String)>,
+}
+
+#[derive(Default)]
+struct Trace {
     settled: Patch,
     history: Vec<Patch>,
 }
@@ -138,30 +185,50 @@ pub struct Rack {
 impl Default for Rack {
     fn default() -> Self {
         Self {
-            height: 332.0,
+            height: 362.0,
             jacks: HashMap::new(),
             panels: Vec::new(),
             pull: None,
             moving: None,
-            settled: Patch::default(),
-            history: Vec::new(),
+            trace: Trace::default(),
+            traces: HashMap::new(),
+            on: 0,
+            renaming: None,
         }
     }
 }
 
 impl Rack {
-    /// Begins with a patch that undoing never goes behind.
-    pub fn start(&mut self, patch: &Patch) {
-        if self.settled != *patch {
-            self.settled = patch.clone();
-            self.history.clear();
+    /// Turns to a patch. Each has its own history, and undoing never goes behind
+    /// its beginning.
+    pub fn start(&mut self, id: u32, patch: &Patch) {
+        if id != self.on {
+            let next = self.traces.remove(&id).unwrap_or_default();
+            let last = std::mem::replace(&mut self.trace, next);
+            self.traces.insert(std::mem::replace(&mut self.on, id), last);
         }
+        if self.trace.settled != *patch {
+            self.trace = Trace { settled: patch.clone(), history: Vec::new() };
+        }
+        self.pull = None;
+        self.moving = None;
+    }
+
+    /// Other patches took the place of these.
+    pub fn forget(&mut self) {
+        self.trace = Trace::default();
+        self.traces.clear();
+    }
+
+    /// Whether the keyboard belongs to it.
+    pub fn types(&self) -> bool {
+        self.renaming.is_some()
     }
 
     pub fn undo(&mut self, patch: &mut Patch) {
-        if let Some(before) = self.history.pop() {
+        if let Some(before) = self.trace.history.pop() {
             *patch = before;
-            self.settled = patch.clone();
+            self.trace.settled = patch.clone();
         }
     }
 
@@ -175,6 +242,7 @@ impl Rack {
         ui: &mut Ui,
         canvas: Rect,
         patch: &mut Patch,
+        tabs: &Tabs,
         live: &Live,
         toolbar: &Settings,
     ) -> Answer {
@@ -187,11 +255,13 @@ impl Rack {
         if edge.hovered() || edge.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
         }
-        self.height = (self.height - edge.drag_delta().y).clamp(HEAD + 90.0, 2000.0);
+        self.height = (self.height - edge.drag_delta().y).clamp(TABS + HEAD + 90.0, 2000.0);
 
         let mut answer = Answer::default();
-        let (head, body) = area.split_top_bottom_at_y(area.top() + HEAD);
-        self.head(ui, head, patch, toolbar, live.follows, &mut answer);
+        let (top, rest) = area.split_top_bottom_at_y(area.top() + TABS);
+        let (head, body) = rest.split_top_bottom_at_y(rest.top() + HEAD);
+        self.tabs(ui, top, patch, tabs, toolbar, &mut answer);
+        self.head(ui, head, patch, (toolbar, tabs), live.follows, &mut answer);
         self.jacks.clear();
         let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt("rack"));
         child.set_clip_rect(body);
@@ -201,8 +271,9 @@ impl Rack {
         });
         if !ui.input(|i| i.pointer.any_down()) {
             self.moving = None;
-            if *patch != self.settled {
-                self.history.push(std::mem::replace(&mut self.settled, patch.clone()));
+            if *patch != self.trace.settled {
+                let before = std::mem::replace(&mut self.trace.settled, patch.clone());
+                self.trace.history.push(before);
             }
         }
         // The lights blink.
@@ -210,13 +281,140 @@ impl Rack {
         answer
     }
 
+    /// The row of the patches.
+    fn tabs(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        patch: &Patch,
+        tabs: &Tabs,
+        toolbar: &Settings,
+        answer: &mut Answer,
+    ) {
+        ui.painter().rect_filled(area, 0.0, Color32::from_rgb(38, 38, 41));
+        let row = area.shrink2(vec2(12.0, 0.0));
+        let layout = Layout::right_to_left(Align::Center);
+        let place = UiBuilder::new().max_rect(row).layout(layout).id_salt("rack side");
+        let mut side = ui.new_child(place);
+        side.spacing_mut().item_spacing.x = 0.0;
+        let pick = choice(&mut side, "Pick a mark", tabs.picking);
+        let hint = "Click a mark on the sheet to work on its patch. Alt click does it at any time.";
+        if pick.on_hover_text(hint).clicked() {
+            answer.wish = Some(Wish::Pick);
+        }
+        side.add_space(14.0);
+        for (all, name, hint) in [
+            (true, "all its marks", "Knobs and cables change all the marks of this patch"),
+            (false, "one mark", "Knobs and cables change the last mark, or the one you picked"),
+        ] {
+            if choice(&mut side, name, tabs.all == all).on_hover_text(hint).clicked() {
+                answer.wish = Some(Wish::All(all));
+            }
+        }
+        side.add_space(6.0);
+        let grey = Color32::from_gray(165);
+        side.label(RichText::new("Knobs change").size(11.5).color(grey));
+        let edge = side.min_rect().left() - 12.0;
+
+        let layout = Layout::left_to_right(Align::Center);
+        let left = row.with_max_x(edge);
+        let mut left = ui.new_child(UiBuilder::new().max_rect(left).layout(layout));
+        ScrollArea::horizontal().id_salt("rack tabs").auto_shrink(false).show(&mut left, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (i, (name, count)) in tabs.list.iter().enumerate() {
+                self.tab(ui, i, name, *count, tabs, answer);
+            }
+            let add = key(ui, "+");
+            let add = add.on_hover_text("Another patch, beside this one");
+            Popup::menu(&add).frame(menu_frame()).show(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if item(ui, icons::copy, "Copy of this one", "", None).clicked() {
+                    answer.wish = Some(Wish::Add(patch.clone(), None));
+                }
+                if item(ui, icons::shape, "From the toolbar", "", None).clicked() {
+                    answer.wish = Some(Wish::Add(Patch::from_settings(toolbar), None));
+                }
+                if let Some(preset) = presets_menu(ui, area.top() - 80.0) {
+                    answer.wish = Some(Wish::Add((preset.make)(), Some(preset)));
+                }
+            });
+        });
+    }
+
+    fn tab(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        name: &str,
+        count: usize,
+        tabs: &Tabs,
+        answer: &mut Answer,
+    ) {
+        let active = i == tabs.at;
+        if let Some((which, text)) = &mut self.renaming
+            && *which == i
+        {
+            let edit = TextEdit::singleline(text).font(FontId::proportional(12.5));
+            let edit = ui.add_sized(vec2(130.0, 21.0), edit);
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.renaming = None;
+            } else if edit.lost_focus() {
+                answer.wish = Some(Wish::Rename(i, text.clone()));
+                self.renaming = None;
+            } else {
+                edit.request_focus();
+            }
+            return;
+        }
+        let ink = if active { TEXT } else { Color32::from_gray(200) };
+        let mut short: String = name.chars().take(24).collect();
+        if short.len() < name.len() {
+            short.push('\u{2026}');
+        }
+        let text = ui.painter().layout_no_wrap(short, FontId::proportional(12.5), ink);
+        let marks = if count == 0 { String::new() } else { count.to_string() };
+        let faint = if active { FAINT } else { Color32::from_gray(140) };
+        let marks = ui.painter().layout_no_wrap(marks, FontId::proportional(10.5), faint);
+        // Room for the cross, whether or not it is seen.
+        let closes = tabs.list.len() > 1;
+        let end = if closes { 22.0 } else { 10.0 };
+        let gap = if count == 0 { 0.0 } else { marks.size().x + 7.0 };
+        let size = vec2(11.0 + text.size().x + gap + end, TABS - 5.0);
+        let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+        let r = r.translate(vec2(0.0, 2.5));
+        let fill = match (active, hit.hovered()) {
+            (true, _) => METAL,
+            (false, true) => Color32::from_rgb(82, 82, 87),
+            (false, false) => Color32::from_rgb(60, 60, 64),
+        };
+        let round = CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
+        ui.painter().rect_filled(r, round, fill);
+        let at = pos2(r.left() + 11.0, r.center().y - text.size().y / 2.0);
+        let after = at.x + text.size().x + 7.0;
+        ui.painter().galley(at, text, ink);
+        ui.painter().galley(pos2(after, r.center().y - marks.size().y / 2.0), marks, faint);
+        let cross = Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(17.0, 17.0));
+        let shut = ui.interact(cross, hit.id.with("cross"), Sense::click());
+        if closes && (active || hit.hovered() || shut.hovered()) {
+            icons::clear(ui.painter(), cross.shrink(if shut.hovered() { 2.5 } else { 4.0 }), ink);
+        }
+        let hint = format!("{name}. Double click to rename it. Cmd/Ctrl {}", i + 1);
+        if closes && shut.on_hover_text("Remove. Its marks stay as they are.").clicked() {
+            answer.wish = Some(Wish::Remove(i));
+        } else if hit.double_clicked() {
+            self.renaming = Some((i, name.to_owned()));
+        } else if hit.on_hover_text(hint).clicked() {
+            answer.wish = Some(Wish::Choose(i));
+        }
+    }
+
     fn head(
         &mut self,
         ui: &mut Ui,
         area: Rect,
         patch: &mut Patch,
-        toolbar: &Settings,
-        follows: bool,
+        (toolbar, tabs): (&Settings, &Tabs),
+        follows: Follows,
         answer: &mut Answer,
     ) {
         ui.painter().rect_filled(area, 0.0, Color32::from_rgb(58, 58, 62));
@@ -224,9 +422,6 @@ impl Rack {
         let place = UiBuilder::new().max_rect(area.shrink2(vec2(12.0, 0.0))).layout(layout);
         let ui = &mut ui.new_child(place.id_salt("rack head"));
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(RichText::new("Patch").size(14.0).color(Color32::WHITE));
-        ui.add_space(6.0);
-
         let add = key(ui, "+ Module");
         Popup::menu(&add).frame(menu_frame()).show(|ui| {
             ui.horizontal_top(|ui| {
@@ -253,43 +448,22 @@ impl Rack {
         });
         let presets = key(ui, "Presets");
         Popup::menu(&presets).frame(menu_frame()).show(|ui| {
-            ScrollArea::vertical().max_height(area.top() - 14.0).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    for families in COLUMNS {
-                        ui.vertical(|ui| {
-                            ui.set_width(168.0);
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for family in families {
-                                let (r, _) =
-                                    ui.allocate_exact_size(vec2(168.0, 26.0), Sense::hover());
-                                let at = r.left_center() + vec2(12.0, 2.0);
-                                let font = FontId::proportional(11.5);
-                                let name = family.name();
-                                ui.painter().text(at, Align2::LEFT_CENTER, name, font, FAINT);
-                                for preset in PRESETS.iter().filter(|p| p.family == *family) {
-                                    // The icon of the tool it begins with.
-                                    let made = (preset.make)();
-                                    let mut kinds = made.modules.iter().map(|m| m.kind);
-                                    let tool = kinds.find(|k| k.spec().group == Group::Create);
-                                    let picture = tool.map_or(icons::cables as Icon, icon);
-                                    let hit = item(ui, picture, preset.name, "", None);
-                                    if hit.on_hover_text(preset.about).clicked() {
-                                        *patch = made;
-                                        answer.preset = Some(preset);
-                                    }
-                                }
-                            }
-                        });
-                    }
-                });
-            });
+            if let Some(preset) = presets_menu(ui, area.top() - TABS - 14.0) {
+                *patch = (preset.make)();
+                answer.preset = Some(preset);
+            }
         });
         if key(ui, "From toolbar").on_hover_text("The tool and affects of the toolbar").clicked() {
             *patch = Patch::from_settings(toolbar);
         }
-        let undo = ui.add_enabled_ui(!self.history.is_empty(), |ui| key(ui, "Undo")).inner;
+        let undoes = tabs.restores || !self.trace.history.is_empty();
+        let undo = ui.add_enabled_ui(undoes, |ui| key(ui, "Undo")).inner;
         if undo.on_hover_text("Cmd/Ctrl Z").clicked() {
-            self.undo(patch);
+            if tabs.restores {
+                answer.wish = Some(Wish::Restore);
+            } else {
+                self.undo(patch);
+            }
         }
         ui.add_space(10.0);
         if key(ui, "Open…").clicked() {
@@ -302,12 +476,15 @@ impl Rack {
             if key(ui, "Close").on_hover_text("Space").clicked() {
                 answer.close = true;
             }
-            let hint = if patch.cables.is_empty() {
-                "Drag from jack to jack to plug a cable."
-            } else if follows {
-                "Your last mark follows the patch."
-            } else {
-                "Draw something: it will follow the patch."
+            let hint = match follows {
+                _ if patch.cables.is_empty() => "Drag from jack to jack to plug a cable.".into(),
+                Follows::Last => "Your last mark follows the patch.".into(),
+                Follows::Picked => "The mark that you picked follows the patch.".into(),
+                Follows::All(0) | Follows::Nothing => {
+                    "Draw something: it will follow the patch.".to_owned()
+                }
+                Follows::All(1) => "Its mark follows the patch.".into(),
+                Follows::All(n) => format!("Its {n} marks follow the patch."),
             };
             let hint = RichText::new(hint).size(11.5).color(Color32::from_gray(165));
             ui.add(Label::new(hint).truncate());
@@ -892,6 +1069,54 @@ fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
             p.add(Shape::line(points, Stroke::new(1.6, tint)));
         }
     }
+}
+
+/// The presets by family, in as many columns as there are in [`COLUMNS`].
+fn presets_menu(ui: &mut Ui, height: f32) -> Option<&'static Preset> {
+    let mut chosen = None;
+    ScrollArea::vertical().max_height(height).show(ui, |ui| {
+        ui.horizontal_top(|ui| {
+            for families in COLUMNS {
+                ui.vertical(|ui| {
+                    ui.set_width(168.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for family in families {
+                        let (r, _) = ui.allocate_exact_size(vec2(168.0, 26.0), Sense::hover());
+                        let at = r.left_center() + vec2(12.0, 2.0);
+                        let font = FontId::proportional(11.5);
+                        ui.painter().text(at, Align2::LEFT_CENTER, family.name(), font, FAINT);
+                        for preset in PRESETS.iter().filter(|p| p.family == *family) {
+                            // The icon of the tool it begins with.
+                            let made = (preset.make)();
+                            let mut kinds = made.modules.iter().map(|m| m.kind);
+                            let tool = kinds.find(|k| k.spec().group == Group::Create);
+                            let picture = tool.map_or(icons::cables as Icon, icon);
+                            let hit = item(ui, picture, preset.name, "", None);
+                            if hit.on_hover_text(preset.about).clicked() {
+                                chosen = Some(preset);
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    });
+    chosen
+}
+
+/// One of several, on the dark head of the rack.
+fn choice(ui: &mut Ui, text: &str, on: bool) -> Response {
+    let ink = if on { Color32::WHITE } else { Color32::from_gray(185) };
+    let text = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.5), ink);
+    let (r, hit) = ui.allocate_exact_size(vec2(text.size().x + 16.0, 20.0), Sense::click());
+    let fill = match (on, hit.hovered()) {
+        (true, _) => PRESSED,
+        (false, true) => Color32::from_rgb(82, 82, 87),
+        (false, false) => Color32::from_rgb(60, 60, 64),
+    };
+    ui.painter().rect_filled(r, 3.0, fill);
+    ui.painter().galley(r.center() - text.size() / 2.0, text, ink);
+    hit
 }
 
 /// A button on the dark head of the rack.

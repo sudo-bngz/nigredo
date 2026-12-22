@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nigredo::project::{EXTENSION, Project, replace};
+use nigredo::project::{EXTENSION, Project, Stand, replace};
 use nigredo::track::Track;
 use nigredo::{Colour, Layer};
 
@@ -22,6 +22,7 @@ const RECENT: usize = 8;
 #[derive(Clone)]
 pub struct Print {
     pub layers: Vec<Layer>,
+    pub patches: Vec<Stand>,
     pub seed: u64,
     pub paper: Colour,
     pub sheet: Option<Sheet>,
@@ -38,6 +39,7 @@ impl PartialEq for Print {
             a.name == b.name && look(a) == look(b) && same(&a.marks, &b.marks)
         };
         (self.seed, self.paper, self.sheet, self.beat) == (o.seed, o.paper, o.sheet, o.beat)
+            && self.patches == o.patches
             && track(self) == track(o)
             && self.layers.len() == o.layers.len()
             && self.layers.iter().zip(&o.layers).all(layer)
