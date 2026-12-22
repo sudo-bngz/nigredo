@@ -40,7 +40,22 @@ pub struct Projector {
 
 /// Slower than this, frames get coarser.
 const SLOW: f32 = 1.0 / 24.0;
-const FAST: f32 = 1.0 / 60.0;
+const FAST: f32 = 1.0 / 70.0;
+const COARSEST: f32 = 0.3;
+
+/// The next quality, after a frame that took this long. It drops at once to what
+/// the machine can follow, and comes back slowly, not to hesitate between two.
+fn follow(quality: f32, seconds: f32) -> f32 {
+    if seconds > SLOW {
+        // The time goes with the surface, more or less.
+        let drop = (SLOW * 0.8 / seconds).sqrt().clamp(0.4, 0.9);
+        (quality * drop).max(COARSEST)
+    } else if seconds < FAST {
+        (quality * 1.1).min(1.0)
+    } else {
+        quality
+    }
+}
 
 impl Projector {
     pub fn new(ctx: Context) -> Self {
@@ -87,10 +102,8 @@ impl Projector {
     ) -> Option<&TextureHandle> {
         if let Some(print) = self.prints.try_iter().last() {
             self.busy = false;
-            if print.seconds > SLOW {
-                self.quality = (self.quality * 0.8).max(0.3);
-            } else if print.seconds < FAST {
-                self.quality = (self.quality * 1.1).min(1.0);
+            if runs {
+                self.quality = follow(self.quality, print.seconds);
             }
             let options = TextureOptions::LINEAR;
             match &mut self.texture {
@@ -120,5 +133,26 @@ impl Projector {
             self.shown = Some((drawing.clone(), clock, samples, sheet, place, quality));
         }
         self.texture.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_quality_settles_soon_where_the_machine_can_follow() {
+        // Frames that take a tenth of a second when complete.
+        let time = |quality: f32| 0.1 * quality * quality;
+        let mut quality = 1.0;
+        for _ in 0..3 {
+            quality = follow(quality, time(quality));
+        }
+        assert!(time(quality) <= SLOW && quality > 0.5);
+        let settled = quality;
+        (0..100).for_each(|_| quality = follow(quality, time(quality)));
+        assert_eq!(quality, settled);
+        assert_eq!(follow(COARSEST, 1.0), COARSEST);
+        assert_eq!(follow(1.0, 0.001), 1.0);
     }
 }

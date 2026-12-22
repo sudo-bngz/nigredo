@@ -181,3 +181,30 @@ fn a_loop_goes_into_a_gif_with_all_its_colours() {
     assert_eq!(frames.len(), 8);
     assert_eq!(frames[3].buffer().get_pixel(1, 1).0, [30, 90, 60, 255]);
 }
+
+#[test]
+fn still_marks_over_a_moving_one_are_kept_as_they_are() {
+    let of = |name: &str| (PRESETS.iter().find(|p| p.name == name).unwrap().make)();
+    let mut d = Drawing::with_seed(5);
+    for (i, name) in ["Snake", "Cathedral", "Snake", "Cathedral"].into_iter().enumerate() {
+        d.draw(mark(Some(of(name)), 50.0 + 30.0 * i as f32));
+    }
+    d.draw(Mark {
+        settings: Settings { ink: Ink::Paper, ..Settings::default() },
+        ..mark(None, 80.0)
+    });
+    for plain in [true, false] {
+        d.layers[0].opacity = if plain { 1.0 } else { 0.7 };
+        let view = View::sheet(d.paper, 1.0);
+        let stage = Stage::new(Arc::new(d.clone()), view, 300, 200, true).unwrap();
+        for now in [0.0, 1.3, 2.9] {
+            let clock = Clock { now, length: 4.0 };
+            let frame = stage.frame(clock, None);
+            let whole = Stage::still(&Drawing { clock, ..d.clone() }, &view, 300, 200).unwrap();
+            let pairs = frame.data().iter().zip(whole.data());
+            // Painted apart, they may be rounded another way.
+            let most = pairs.map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(most <= Some(4), "{most:?} at {now}");
+        }
+    }
+}

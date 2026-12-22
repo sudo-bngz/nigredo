@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use tiny_skia::{BlendMode, Pixmap, PixmapMut, PixmapPaint, PixmapRef, Transform};
 
 use crate::mark::{Ink, Mark};
+use crate::raster;
 
 /// How a layer mixes with what is under it. The names are those of image editors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +119,9 @@ pub fn lay(
     }
     let paint = PixmapPaint { opacity, blend_mode: blend.mode(), ..PixmapPaint::default() };
     let work = |onto: &mut [u8], from: &[u8]| {
+        if blend == Blend::Normal {
+            return raster::lay(onto, from, opacity);
+        }
         let high = (onto.len() / row) as u32;
         if let (Some(mut onto), Some(from)) =
             (PixmapMut::from_bytes(onto, width, high), PixmapRef::from_bytes(from, width, high))

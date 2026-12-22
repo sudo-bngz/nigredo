@@ -32,5 +32,9 @@ webp-animation = { version = "0.10", features = ["static"] }
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2"] }
 
+# Painting is heavy work: without this, films crawl in a plain `cargo run`.
+[profile.dev]
+opt-level = 2
+
 [profile.dev.package."*"]
 opt-level = 2
