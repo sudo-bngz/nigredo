@@ -15,4 +15,4 @@ pub mod render;
 mod tools;
 
 pub use drawing::Drawing;
-pub use mark::{Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
+pub use mark::{Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};

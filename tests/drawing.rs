@@ -1,7 +1,8 @@
 use nigredo::geometry::{Station, pt, simplify, space_evenly};
 use nigredo::{Drawing, Ink, Mark, Mirror, Sample, Settings, Shape, Tool, export, render};
 
-const TOOLS: [Tool; 4] = [Tool::Ink, Tool::Form, Tool::Blot, Tool::Shard];
+const TOOLS: [Tool; 5] = [Tool::Shape, Tool::Speed, Tool::Ink, Tool::Blot, Tool::Shard];
+const WHITE: [u8; 3] = [255; 3];
 
 fn loop_mark(tool: Tool, samples: usize) -> Mark {
     let samples = (0..samples)
@@ -48,8 +49,9 @@ fn what_is_drawn_holds_still_while_the_hand_moves_on() {
 fn a_single_tap_never_fails() {
     for tool in TOOLS {
         let count = shapes(&loop_mark(tool, 1), 1).len();
-        // One point has no inside, so a form is the only tool to leave nothing.
-        assert_eq!(count, usize::from(tool != Tool::Form), "{tool:?}");
+        // One point has no inside, so freehand shapes leave nothing.
+        let freehand = matches!(tool, Tool::Shape | Tool::Speed);
+        assert_eq!(count, usize::from(!freehand), "{tool:?}");
         assert!(loop_mark(tool, 0).expand(1, 0).is_empty(), "{tool:?}");
     }
 }
@@ -70,9 +72,9 @@ fn an_ink_line_has_no_holes_where_it_overlaps() {
     let mut mark = loop_mark(Tool::Ink, 200);
     mark.settings.chaos = 0.0;
     mark.settings.size = 40.0;
-    let mut pixmap = render::paper(200, 200).unwrap();
+    let mut pixmap = render::paper(200, 200, WHITE).unwrap();
     for s in shapes(&mark, 1) {
-        render::draw(&mut pixmap, &s, 1.0);
+        render::draw(&mut pixmap, &s, WHITE, 1.0);
     }
     for i in 0..60 {
         let a = i as f32 * 0.1;
@@ -85,13 +87,13 @@ fn an_ink_line_has_no_holes_where_it_overlaps() {
 #[test]
 fn shapes_stay_inside_their_bounds() {
     for tool in TOOLS {
-        for outline in [false, true] {
+        for line in [None, Some(6.0)] {
             let mut mark = loop_mark(tool, 80);
-            mark.settings.outline = outline;
+            mark.settings.line = line;
             for s in shapes(&mark, 5) {
                 let b = s.bounds().unwrap();
-                let mut pixmap = render::paper(200, 200).unwrap();
-                render::draw(&mut pixmap, &s, 1.0);
+                let mut pixmap = render::paper(200, 200, WHITE).unwrap();
+                render::draw(&mut pixmap, &s, WHITE, 1.0);
                 for (i, p) in pixmap.pixels().iter().enumerate() {
                     let (x, y) = ((i % 200) as f32, (i / 200) as f32);
                     let inside = x + 1.0 >= b.x0 && x <= b.x1 && y + 1.0 >= b.y0 && y <= b.y1;
@@ -123,7 +125,7 @@ fn simplifying_keeps_a_change_of_width() {
 fn exports_are_complete_and_never_overwrite() {
     let mut drawing = Drawing::with_seed(42);
     let mut mark = loop_mark(Tool::Blot, 40);
-    mark.settings.ink = Ink::White;
+    mark.settings.ink = Ink::Paper;
     drawing.marks.push(mark);
     let svg = export::svg(&drawing, (200.0, 100.0));
     assert!(svg.contains("viewBox=\"0 0 200 100\"") && svg.contains("seed 42"));
@@ -136,4 +138,50 @@ fn exports_are_complete_and_never_overwrite() {
     assert_ne!(a, b);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_line_is_left_open_and_a_filled_shape_is_closed() {
+    for tool in [Tool::Shape, Tool::Speed] {
+        let mut mark = loop_mark(tool, 40);
+        assert!(shapes(&mark, 1)[0].contours[0].closed);
+        mark.settings.line = Some(2.0);
+        assert!(!shapes(&mark, 1)[0].contours[0].closed);
+    }
+}
+
+#[test]
+fn a_faster_hand_throws_further() {
+    // Straight to the right: the throw only adds to the width.
+    let reach = |step: f32| {
+        let mut mark = loop_mark(Tool::Speed, 40);
+        mark.settings.chaos = 0.0;
+        for (i, s) in mark.samples.iter_mut().enumerate() {
+            s.at = pt(i as f32 * 5.0, (i % 2) as f32);
+            s.time = i as f32 * step;
+        }
+        shapes(&mark, 1)[0].bounds().unwrap().x1
+    };
+    assert!(reach(0.01) > reach(0.04) + 15.0);
+}
+
+#[test]
+fn colour_drift_changes_colours_and_nothing_else() {
+    let mut mark = loop_mark(Tool::Blot, 80);
+    mark.settings.ink = Ink::Colour([120, 160, 90]);
+    let plain = shapes(&mark, 1);
+    mark.settings.drift = 0.5;
+    let drifted = shapes(&mark, 1);
+    assert!(plain.iter().zip(&drifted).all(|(a, b)| a.contours == b.contours));
+    assert!(plain.iter().zip(&drifted).any(|(a, b)| a.ink != b.ink));
+}
+
+#[test]
+fn paper_ink_follows_the_paper() {
+    let mut drawing = Drawing::with_seed(1);
+    let mut mark = loop_mark(Tool::Ink, 40);
+    mark.settings.ink = Ink::Paper;
+    drawing.marks.push(mark);
+    drawing.paper = [1, 2, 3];
+    assert_eq!(export::svg(&drawing, (200.0, 200.0)).matches("#010203").count(), 2);
 }
