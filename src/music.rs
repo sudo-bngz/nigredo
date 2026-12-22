@@ -41,12 +41,9 @@ impl Default for Music {
 }
 
 impl Music {
-    /// Asks for a file, then reads it.
-    pub fn ask(&mut self, ctx: &Context) {
-        let dialog = rfd::FileDialog::new().add_filter("Music", &KINDS);
-        if let Some(path) = dialog.pick_file() {
-            self.open(ctx, path);
-        }
+    /// Asks for a file.
+    pub fn ask() -> Option<PathBuf> {
+        rfd::FileDialog::new().add_filter("Music", &KINDS).pick_file()
     }
 
     /// Reads a track in the background: a long one takes seconds.

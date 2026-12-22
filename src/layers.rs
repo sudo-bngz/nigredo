@@ -435,15 +435,19 @@ pub struct Moment {
     layers: Vec<Layer>,
     active: usize,
     seed: u64,
+    /// Which drawing of the session it was.
+    which: usize,
 }
 
 impl Moment {
-    pub fn of(d: &Drawing) -> Self {
-        Self { layers: d.layers.clone(), active: d.active, seed: d.seed }
+    pub fn of(d: &Drawing, which: usize) -> Self {
+        Self { layers: d.layers.clone(), active: d.active, seed: d.seed, which }
     }
 
-    pub fn put(self, d: &mut Drawing) {
+    /// Returns which drawing it was.
+    pub fn put(self, d: &mut Drawing) -> usize {
         (d.layers, d.active, d.seed) = (self.layers, self.active, self.seed);
+        self.which
     }
 }
 

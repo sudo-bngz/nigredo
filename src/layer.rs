@@ -2,12 +2,13 @@
 
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use tiny_skia::{BlendMode, Pixmap, PixmapMut, PixmapPaint, PixmapRef, Transform};
 
 use crate::mark::{Ink, Mark};
 
 /// How a layer mixes with what is under it. The names are those of image editors.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Blend {
     #[default]
     Normal,

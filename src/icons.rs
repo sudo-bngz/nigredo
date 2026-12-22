@@ -499,3 +499,18 @@ pub fn bin(p: &Painter, r: Rect, c: Color32) {
         p.line_segment([at(r, x, 10.0), at(r, x, 17.0)], line);
     }
 }
+
+/// A sheet with a folded corner.
+pub fn file(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 16.0, c);
+    let edge = [(5.0, 3.0), (14.0, 3.0), (19.0, 8.0), (19.0, 21.0), (5.0, 21.0), (5.0, 3.0)];
+    p.line(edge.map(|(x, y)| at(r, x, y)).to_vec(), line);
+    p.line(vec![at(r, 14.0, 3.0), at(r, 14.0, 8.0), at(r, 19.0, 8.0)], line);
+}
+
+pub fn folder(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 16.0, c);
+    let edge =
+        [(3.0, 5.0), (9.0, 5.0), (11.5, 8.0), (21.0, 8.0), (21.0, 19.5), (3.0, 19.5), (3.0, 5.0)];
+    p.line(edge.map(|(x, y)| at(r, x, y)).to_vec(), line);
+}

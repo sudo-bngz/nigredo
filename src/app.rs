@@ -1,25 +1,28 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Event, FontId, Key, Modifiers, PointerButton, Popup, Pos2,
-    Rect, Sense, TouchPhase, Ui, ViewportCommand, pos2, vec2,
+    self, Align2, Button, Color32, Context, CursorIcon, Event, FontId, Frame, Id, Key, Modal,
+    Modifiers, PointerButton, Popup, Pos2, Rect, RichText, Sense, TouchPhase, Ui, ViewportCommand,
+    pos2, vec2,
 };
 use nigredo::geometry::{Bounds, Station, pt};
 use nigredo::patch::{Family, Kind, Preset};
+use nigredo::project::{Cue, EXTENSION, Hand, Paper, Project};
 use nigredo::render::View;
 use nigredo::track::{Excerpt, Track};
 use nigredo::{Clock, Colour, Drawing, Ink, Layer, Mark, Patch, Sample, Settings, Shape, Tool};
 
 use crate::ear::Ear;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
+use crate::files::{Files, Print};
 use crate::layers::{self, History, Moment, Panel, last_mark};
 use crate::music::{Music, OUTLINE};
 use crate::projector::Projector;
 use crate::rack::{Live, Rack};
 use crate::sheet::{self, Sheet};
 use crate::surface::{Plates, Surface};
-use crate::toolbar::Affect;
+use crate::toolbar::{Affect, PRESSED};
 use crate::{tablet, toolbar};
 
 /// What is around a sheet that has a format.
@@ -41,6 +44,8 @@ enter        play and pause
 r            reroll: same gestures, new chance
 e            export: pictures, films, outlines
 cmd/ctrl n   clear: new sheet
+cmd/ctrl s   save, and shift for another name
+cmd/ctrl o   open
 z            guides: center, thirds, zones that Instagram covers
 tab          hide the toolbar
 h            this help
@@ -75,12 +80,21 @@ pub struct App {
     plates: Plates,
     pub panel: Panel,
     history: History,
+    pub files: Files,
+    /// What the person has to answer first.
+    question: Option<Question>,
+    /// The track of a drawing that was opened, while it is read or when it was
+    /// not found.
+    cue: Option<Cue>,
+    title: String,
     /// The opacity of the layer is being dragged.
     fading: bool,
     /// Where the sheet lies in the window.
     canvas: Rect,
     /// The whole space around it.
     table: Rect,
+    /// A drawing for the window was opened, and has to find its middle.
+    adrift: bool,
     /// The part of the plane that it shows.
     place: Bounds,
     /// Its format, or `None` when it fills the window.
@@ -128,14 +142,17 @@ impl App {
         drawing: Drawing,
         out: PathBuf,
         track: Option<PathBuf>,
+        file: Option<PathBuf>,
     ) -> Self {
+        let files = Files::new();
         let mut music = Music::default();
         if let Some(path) = track {
             music.open(&cc.egui_ctx, path);
         }
         tablet::watch();
+        tablet::watch_quit(cc.egui_ctx.clone());
         cc.egui_ctx.set_theme(egui::Theme::Light);
-        Self {
+        let mut app = Self {
             drawing,
             settings: Settings::default(),
             colour: [0; 3],
@@ -146,9 +163,14 @@ impl App {
             plates: Plates::default(),
             panel: Panel::default(),
             history: History::default(),
+            question: files.lost().map(Question::Lost),
+            files,
+            cue: None,
+            title: String::new(),
             fading: false,
             canvas: Rect::NOTHING,
             table: Rect::NOTHING,
+            adrift: false,
             place: Bounds { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 },
             sheet: None,
             guides: false,
@@ -174,12 +196,162 @@ impl App {
             note: String::new(),
             bar: true,
             help: false,
+        };
+        if let Some(path) = file {
+            app.open_file(&cc.egui_ctx, &path);
         }
+        app
+    }
+
+    /// What a file would hold now.
+    fn print(&self) -> Print {
+        let d = &self.drawing;
+        let (tempo, bars) = (self.music.tempo, self.music.bars);
+        Print {
+            layers: d.layers.clone(),
+            seed: d.seed,
+            paper: d.paper,
+            sheet: self.sheet,
+            track: d.excerpt.as_ref().map(|e| (e.track.clone(), e.from)),
+            // The tempo only counts with music.
+            beat: d.excerpt.as_ref().map_or((0.0, 0, self.length), |_| (tempo, bars, self.length)),
+        }
+    }
+
+    fn project(&self) -> Project {
+        let mut drawing = self.drawing.clone();
+        let excerpt = drawing.excerpt.take();
+        drawing.clock = Clock { now: 0.0, length: self.length };
+        let here = excerpt.map(|e| Cue {
+            track: e.track.source.clone(),
+            from: e.from,
+            tempo: self.music.tempo,
+            bars: self.music.bars,
+        });
+        Project {
+            drawing,
+            place: self.place,
+            sheet: self.sheet.map(|s| Paper {
+                name: s.name.into(),
+                width: s.width,
+                height: s.height,
+                density: s.density,
+            }),
+            // A track that was not found is not forgotten.
+            cue: here.or_else(|| self.cue.clone()),
+            hand: Hand {
+                settings: self.settings,
+                colour: self.colour,
+                patch: self.patch.clone(),
+                playing: self.playing,
+            },
+        }
+    }
+
+    /// Saves to the file of the drawing, or asks for one. Returns whether it is
+    /// done.
+    pub fn save(&mut self, elsewhere: bool) -> bool {
+        let known = self.files.path().map(Path::to_owned).filter(|_| !elsewhere);
+        let path = known.or_else(|| {
+            let name = self.files.name().unwrap_or_else(|| "untitled".into());
+            let dialog = self.files.dialog().set_file_name(format!("{name}.{EXTENSION}"));
+            // Some systems do not add the end of the name.
+            dialog.save_file().map(|p| match p.extension() {
+                Some(e) if e == EXTENSION => p,
+                _ => PathBuf::from(format!("{}.{EXTENSION}", p.display())),
+            })
+        });
+        let Some(path) = path else {
+            return false;
+        };
+        match self.project().save(&path) {
+            Ok(()) => {
+                self.note = format!("saved {}", path.display());
+                self.files.saved(path, self.print());
+                true
+            }
+            Err(why) => {
+                self.note = format!("cannot save {}: {why}", path.display());
+                false
+            }
+        }
+    }
+
+    /// Asks before anything would be lost, then does it.
+    pub fn go_to(&mut self, ctx: &Context, next: Next) {
+        if self.wet.is_some() {
+            return;
+        }
+        if self.files.is_changed(&self.print()) {
+            self.question = Some(Question::Save(next));
+        } else {
+            self.proceed(ctx, next);
+        }
+    }
+
+    fn proceed(&mut self, ctx: &Context, next: Next) {
+        match next {
+            Next::Close => {
+                // Nobody has to be asked again.
+                self.files.take_as_saved(self.print());
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Next::Ask => {
+                if let Some(path) = self.files.dialog().pick_file() {
+                    self.open_file(ctx, &path);
+                }
+            }
+            Next::Open(path) => self.open_file(ctx, &path),
+            Next::New => self.new_sheet(),
+        }
+    }
+
+    fn open_file(&mut self, ctx: &Context, path: &Path) {
+        match Project::open(path) {
+            Ok(project) => {
+                self.take(ctx, project);
+                let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+                self.files.opened(Some(path), Some(self.print()));
+            }
+            Err(why) => {
+                self.files.recent.retain(|p| p != path || p.exists());
+                self.note = format!("cannot open {}: {why}", path.display());
+            }
+        }
+    }
+
+    /// Puts a drawing on the table, in place of the one that is there.
+    fn take(&mut self, ctx: &Context, project: Project) {
+        self.stop_film();
+        self.take_off();
+        self.wet = None;
+        self.pending = false;
+        self.rack_open = false;
+        self.history = History::default();
+        self.note.clear();
+        self.length = project.drawing.clock.length;
+        self.drawing = project.drawing;
+        self.sheet = project.sheet.map(Sheet::from);
+        // In the window, the drawing keeps its centre whatever the new size.
+        self.place = project.place;
+        self.adrift = self.sheet.is_none();
+        self.settings = project.hand.settings;
+        self.colour = project.hand.colour;
+        self.patch = project.hand.patch;
+        self.playing = project.hand.playing;
+        self.untouched = None;
+        self.cue = project.cue;
+        match &self.cue {
+            Some(Cue { track: Some(track), .. }) => self.music.open(ctx, track.clone()),
+            Some(Cue { track: None, .. }) => self.put_on(Track::groove()),
+            None => {}
+        }
+        self.redraw_layers();
     }
 
     fn keys(&mut self, ui: &Ui) {
         // An open menu, such as the colour picker, may be taking text.
-        if Popup::is_any_open(ui.ctx()) || self.panel.types() {
+        if Popup::is_any_open(ui.ctx()) || self.panel.types() || self.question.is_some() {
             return;
         }
         // Before the letters, which would take them.
@@ -189,6 +361,14 @@ impl App {
             self.remember();
             self.add_layer();
             self.panel.open = true;
+        }
+        if ui.input_mut(|i| i.consume_key(both, Key::S)) {
+            self.save(true);
+        } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            self.save(false);
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+            self.go_to(ui.ctx(), Next::Ask);
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
             self.panel.open = !self.panel.open;
@@ -292,7 +472,7 @@ impl App {
                 self.reroll();
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
-                self.new_sheet();
+                self.clear(ui.ctx());
             }
         }
     }
@@ -334,35 +514,86 @@ impl App {
     /// Takes the track that has just been read, if there is one.
     fn receive(&mut self, ui: &Ui) {
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(path) = dropped {
-            self.music.open(ui.ctx(), path);
+        match dropped {
+            Some(path) if path.extension().is_some_and(|e| e == EXTENSION) => {
+                self.go_to(ui.ctx(), Next::Open(path));
+            }
+            Some(path) => self.load(ui.ctx(), path),
+            None => {}
         }
         match self.music.received() {
-            Some(Ok(track)) => self.put_on(ui, track),
-            Some(Err(problem)) => self.note = problem,
+            Some(Ok(track)) => {
+                let waited = self.cue.is_some();
+                self.put_on(track);
+                if !waited {
+                    self.run(ui);
+                }
+            }
+            Some(Err(problem)) => {
+                let missing = self.cue.as_ref().and_then(|c| c.track.as_deref());
+                self.note = match missing.filter(|t| !t.is_file()).and_then(Path::file_name) {
+                    Some(name) => format!(
+                        "{} is missing. Open it again with Music: its bars are kept.",
+                        name.to_string_lossy()
+                    ),
+                    None => problem,
+                };
+            }
             None => {}
         }
     }
 
-    /// Puts a track on, and plays its first bars.
-    pub fn put_on(&mut self, ui: &Ui, track: Track) {
+    /// Reads a track that the person chose.
+    pub fn load(&mut self, ctx: &Context, path: PathBuf) {
+        // The one that is missing keeps its bars, even if it moved.
+        let same = |c: &Cue| c.track.as_ref().is_some_and(|t| t.file_name() == path.file_name());
+        self.cue = self.cue.take().filter(same);
+        self.music.open(ctx, path);
+    }
+
+    /// Puts a track on, from its first bars or from those that a file told.
+    pub fn put_on(&mut self, track: Track) {
         self.note.clear();
+        // When the track arrives after its drawing, nothing was changed.
+        let clean = self.cue.is_some() && !self.files.is_changed(&self.print());
         self.music.tempo = track.tempo;
         self.music.outline = track.outline(OUTLINE);
         // A loop is taken whole. A track begins with its first kick.
         let from = if track.seconds() < 20.0 { 0.0 } else { track.first_kick() };
         self.drawing.excerpt = Some(Excerpt { track: Arc::new(track), from });
         self.set_bars(4);
-        self.changed();
-        if !self.film.as_ref().is_some_and(|f| f.runs) {
-            self.toggle_film(ui);
+        if let Some(cue) = self.cue.take() {
+            if let Some(excerpt) = &mut self.drawing.excerpt {
+                excerpt.from = cue.from;
+            }
+            self.music.tempo = cue.tempo;
+            self.set_bars(cue.bars);
         }
+        if clean && self.files.path().is_some() {
+            self.files.take_as_saved(self.print());
+        }
+        self.unheard();
         if let Some(film) = &mut self.film {
             film.now = 0.0;
         }
     }
 
+    /// The music is another one, which even a still drawing hears.
+    fn unheard(&mut self) {
+        self.plates.clear();
+        self.surface = None;
+        self.changed();
+    }
+
+    /// Runs the film, if it does not already.
+    pub fn run(&mut self, ui: &Ui) {
+        if !self.film.as_ref().is_some_and(|f| f.runs) {
+            self.toggle_film(ui);
+        }
+    }
+
     pub fn take_off(&mut self) {
+        self.cue = None;
         self.plates.clear();
         self.surface = None;
         self.drawing.excerpt = None;
@@ -390,7 +621,7 @@ impl App {
         {
             excerpt.from = from.max(0.0);
             self.set_bars(self.music.bars);
-            self.changed();
+            self.unheard();
             if let Some(film) = &mut self.film {
                 film.now = 0.0;
             }
@@ -575,7 +806,8 @@ impl App {
         self.note.clear();
         match preset.family {
             Family::Music if self.drawing.excerpt.is_none() && !self.music.is_reading() => {
-                self.put_on(ui, Track::groove());
+                self.put_on(Track::groove());
+                self.run(ui);
                 self.note = "This is the built-in groove. Music opens a track of yours.".into();
             }
             Family::Motion | Family::Music if !self.film.as_ref().is_some_and(|f| f.runs) => {
@@ -652,16 +884,17 @@ impl App {
 
     /// Keeps the drawing as it is now, for undo.
     pub fn remember(&mut self) {
-        self.history.keep(Moment::of(&self.drawing));
+        self.history.keep(Moment::of(&self.drawing, self.files.which()));
     }
 
     fn undo(&mut self, back: bool) {
         if self.wet.is_some() {
             return;
         }
-        if let Some(then) = self.history.step(back, Moment::of(&self.drawing)) {
+        if let Some(then) = self.history.step(back, Moment::of(&self.drawing, self.files.which())) {
             self.pending = false;
-            then.put(&mut self.drawing);
+            let which = then.put(&mut self.drawing);
+            self.files.back_to(which);
             self.redraw_layers();
         }
     }
@@ -718,9 +951,21 @@ impl App {
         self.note.clear();
     }
 
-    pub fn new_sheet(&mut self) {
+    /// A new sheet. Only a file that is not up to date makes it ask: sketches
+    /// that have none go as fast as they come, and undo brings them back.
+    pub fn clear(&mut self, ctx: &Context) {
+        if self.files.path().is_some() {
+            self.go_to(ctx, Next::New);
+        } else {
+            self.new_sheet();
+        }
+    }
+
+    fn new_sheet(&mut self) {
         if !self.drawing.is_empty() {
             self.remember();
+            // The file keeps the drawing that was there, which undo brings back.
+            self.files.begin();
         }
         // The background is a setting of the table, not of the sheet.
         self.pending = false;
@@ -744,7 +989,8 @@ impl App {
         // What is on the sheet is what is exported: a film while it runs, and
         // the very frame where it was paused.
         habits.film(self.film.as_ref().is_some_and(|f| f.runs), self.length);
-        self.export = Some(ExportScreen::new(ui, &self.drawing, self.place, habits));
+        self.export =
+            Some(ExportScreen::new(ui, &self.drawing, self.place, habits, self.files.name()));
     }
 
     /// Returns whether the export screen has taken the window.
@@ -909,6 +1155,11 @@ impl App {
     fn lay(&mut self, ui: &Ui, table: Rect) {
         if self.sheet.is_none() {
             self.canvas = table;
+            if std::mem::take(&mut self.adrift) {
+                let centre = sheet::centre(self.place);
+                self.place.x0 = centre.x - table.width() / 2.0;
+                self.place.y0 = centre.y - table.height() / 2.0;
+            }
             self.place.x1 = self.place.x0 + table.width();
             self.place.y1 = self.place.y0 + table.height();
             return;
@@ -1026,18 +1277,153 @@ impl App {
     }
 }
 
+/// What comes after the question whether to save.
+#[derive(Clone)]
+pub enum Next {
+    Close,
+    /// Opens the file that the person is about to choose.
+    Ask,
+    Open(PathBuf),
+    New,
+}
+
+enum Question {
+    Save(Next),
+    /// There is a drawing that a crash left behind.
+    Lost(PathBuf),
+}
+
+impl App {
+    /// Asks what has to be asked, over everything else.
+    fn ask(&mut self, ui: &Ui) {
+        let Some(question) = self.question.take() else {
+            return;
+        };
+        let ctx = ui.ctx();
+        let (title, text, keep, leave) = match &question {
+            Question::Save(_) => {
+                let name = match self.files.name() {
+                    Some(name) => format!("\u{201c}{name}\u{201d}"),
+                    None => "this drawing".into(),
+                };
+                let text = "Without saving, what changed since the last time is lost.";
+                (format!("Save {name}?"), text, "Save", "Do not save")
+            }
+            Question::Lost(_) => (
+                "Bring back your last drawing?".to_owned(),
+                "Nigredo stopped before it was saved. It is here as it was a few seconds before.",
+                "Bring it back",
+                "Throw it away",
+            ),
+        };
+        let saves = matches!(question, Question::Save(_));
+        let frame = Frame::popup(&ctx.global_style()).inner_margin(18.0);
+        let modal = Modal::new(Id::unique("question")).frame(frame).show(ctx, |ui| {
+            ui.set_width(330.0);
+            ui.label(RichText::new(title).size(17.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(text).size(13.0));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let yes = Button::new(RichText::new(keep).color(Color32::WHITE)).fill(PRESSED);
+                if ui.add(yes.min_size(vec2(96.0, 28.0))).clicked() {
+                    return Some(true);
+                }
+                if ui.add(Button::new(leave).min_size(vec2(96.0, 28.0))).clicked() {
+                    return Some(false);
+                }
+                if saves && ui.add(Button::new("Cancel").min_size(vec2(76.0, 28.0))).clicked() {
+                    ui.close();
+                }
+                None
+            })
+            .inner
+        });
+        let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let answer = modal.inner.or(enter.then_some(true));
+        match (question, answer) {
+            (Question::Save(next), Some(true)) => {
+                // Without a file after all, nothing goes on.
+                if self.save(false) {
+                    self.proceed(ctx, next);
+                }
+            }
+            (Question::Save(next), Some(false)) => self.proceed(ctx, next),
+            // A click beside, or escape: never mind.
+            (Question::Save(_), None) if modal.should_close() => {}
+            (Question::Lost(path), Some(true)) => {
+                match Project::open(&path) {
+                    Ok(project) => {
+                        self.take(ctx, project);
+                        self.files.opened(None, None);
+                        self.files.hurry();
+                        self.note = "This is your drawing. Save it to keep it.".into();
+                    }
+                    Err(why) => self.note = format!("It cannot be brought back: {why}"),
+                }
+                Files::discard(&path);
+            }
+            (Question::Lost(path), Some(false)) => Files::discard(&path),
+            (question, None) => self.question = Some(question),
+        }
+    }
+
+    /// The title of the window: the name of the file, with a star when it is not
+    /// up to date.
+    fn entitle(&mut self, ctx: &Context, changed: bool) {
+        let star = if changed { "*" } else { "" };
+        let title = match self.files.name() {
+            Some(name) => format!("{name}{star} - nigredo"),
+            None if changed => "untitled* - nigredo".to_owned(),
+            None => "nigredo".to_owned(),
+        };
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+        let quits = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q));
+        if quits || tablet::wants_to_quit() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
-        if self.show_export(ui) {
-            return;
+        let print = self.print();
+        let changed = self.files.is_changed(&print);
+        self.entitle(ui.ctx(), changed);
+        if changed && ui.input(|i| i.viewport().close_requested()) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.question = Some(Question::Save(Next::Close));
         }
-        self.keys(ui);
-        self.receive(ui);
-        self.listen(ui);
-        self.show_canvas(ui);
+        if self.wet.is_none() {
+            // Not `self` alone: the files are borrowed meanwhile.
+            let project = self.files.is_due().then(|| self.project());
+            if let Some(project) = project {
+                self.files.keep_aside(&print, project);
+            }
+            // Even if nobody touches anything until then.
+            if let Some(wait) = self.files.wait(&print) {
+                ui.ctx().request_repaint_after(wait);
+            }
+        }
+        if !self.show_export(ui) {
+            self.keys(ui);
+            self.receive(ui);
+            self.listen(ui);
+            self.show_canvas(ui);
+        }
+        self.ask(ui);
+    }
+
+    /// The system can end the program without asking anything, from the Dock for
+    /// instance. What is not saved is then offered at the next start.
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if self.files.is_changed(&self.print()) {
+            let project = self.project();
+            self.files.leave_aside(&project);
+        }
     }
 }
 

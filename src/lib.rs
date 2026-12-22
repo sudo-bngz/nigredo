@@ -15,6 +15,7 @@ pub mod layer;
 pub mod mark;
 pub mod patch;
 pub mod pen;
+pub mod project;
 pub mod render;
 mod tools;
 pub mod track;

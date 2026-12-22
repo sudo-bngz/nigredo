@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::drawing::{Clock, Scene};
 use crate::geometry::{Bounds, Contour, Point};
 use crate::patch::{self, Env, Patch};
 
 pub type Colour = [u8; 3];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tool {
     /// A freehand shape, or a plain line when only its line is drawn.
     Shape,
@@ -30,7 +32,7 @@ pub enum Tool {
     Mic,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ink {
     Colour(Colour),
     /// The colour of the paper, whatever it becomes later: it uncovers.
@@ -46,7 +48,7 @@ impl Ink {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mirror {
     Off,
     LeftRight,
@@ -65,7 +67,9 @@ impl Mirror {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The names of these are also those of the files, so they stay.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub tool: Tool,
     pub ink: Ink,
