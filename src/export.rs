@@ -29,9 +29,8 @@ pub fn png(drawing: &Drawing, (width, height): (f32, f32)) -> io::Result<Vec<u8>
     let pixels = |v: f32| (v * PNG_SCALE).round() as u32;
     let mut pixmap = render::paper(pixels(width), pixels(height), drawing.paper)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the canvas is empty"))?;
-    for shape in drawing.shapes() {
-        render::draw(&mut pixmap, &shape, drawing.paper, PNG_SCALE);
-    }
+    let shapes: Vec<_> = drawing.shapes().collect();
+    render::draw(&mut pixmap, &shapes, drawing.paper, PNG_SCALE);
     pixmap.encode_png().map_err(io::Error::other)
 }
 
@@ -43,10 +42,26 @@ pub fn svg(drawing: &Drawing, (width, height): (f32, f32)) -> String {
         drawing.seed,
         hex(drawing.paper)
     );
-    for shape in drawing.shapes() {
+    for (id, shape) in drawing.shapes().enumerate() {
+        let solid = hex(shape.ink.on(drawing.paper));
+        // Writing to a String cannot fail.
+        let colour = match shape.fade {
+            Some(f) => {
+                let _ = writeln!(
+                    out,
+                    "<linearGradient id=\"f{id}\" gradientUnits=\"userSpaceOnUse\" \
+                     x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\">\
+                     <stop stop-color=\"{solid}\"/>\
+                     <stop offset=\"1\" stop-color=\"{solid}\" stop-opacity=\"{:.2}\"/>\
+                     </linearGradient>",
+                    f.from.x, f.from.y, f.to.x, f.to.y, f.rest
+                );
+                format!("url(#f{id})")
+            }
+            None => solid,
+        };
         out.push_str("<path d=\"");
         for step in shape.contours.iter().flat_map(|c| c.steps()) {
-            // Writing to a String cannot fail.
             let _ = match step {
                 Step::Move(p) => write!(out, "M{:.1} {:.1}", p.x, p.y),
                 Step::Line(p) => write!(out, "L{:.1} {:.1}", p.x, p.y),
@@ -54,11 +69,10 @@ pub fn svg(drawing: &Drawing, (width, height): (f32, f32)) -> String {
                 Step::Close => write!(out, "Z"),
             };
         }
-        let colour = hex(shape.ink.on(drawing.paper));
         let _ = match shape.line {
             Some(w) => write!(
                 out,
-                "\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"{w}\" \
+                "\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"{w:.2}\" \
                  stroke-linecap=\"round\" stroke-linejoin=\"round\""
             ),
             None => write!(out, "\" fill=\"{colour}\""),

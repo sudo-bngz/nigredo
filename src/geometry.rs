@@ -207,3 +207,29 @@ fn arc(c: Point, r: f32, from: f32, to: f32) -> Vec<Point> {
     let sides = ((to - from) / side.min(PI / 3.0)).ceil().max(1.0) as usize;
     (0..=sides).map(|i| c.polar(from + (to - from) * i as f32 / sides as f32, r)).collect()
 }
+
+/// Moves, turns, flips and scales points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    x: [f32; 3],
+    y: [f32; 3],
+}
+
+impl Placement {
+    /// Everything happens around `centre`; the flips come last.
+    pub fn new(centre: Point, scale: f32, turn: f32, flip: (bool, bool)) -> Self {
+        let (sin, cos) = (turn.sin() * scale, turn.cos() * scale);
+        let fx = if flip.0 { -1.0 } else { 1.0 };
+        let fy = if flip.1 { -1.0 } else { 1.0 };
+        let (a, b, c, d) = (cos * fx, -sin * fx, sin * fy, cos * fy);
+        Self {
+            x: [a, b, centre.x - a * centre.x - b * centre.y],
+            y: [c, d, centre.y - c * centre.x - d * centre.y],
+        }
+    }
+
+    pub fn apply(&self, p: Point) -> Point {
+        let along = |[a, b, c]: [f32; 3]| a * p.x + b * p.y + c;
+        pt(along(self.x), along(self.y))
+    }
+}

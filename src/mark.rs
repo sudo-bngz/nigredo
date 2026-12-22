@@ -1,6 +1,6 @@
 use crate::chance::Chance;
-use crate::geometry::{Bounds, Contour, Point, pt};
-use crate::{pen, tools};
+use crate::geometry::{Bounds, Contour, Placement, Point};
+use crate::{affects, pen, tools};
 
 pub type Colour = [u8; 3];
 
@@ -16,6 +16,16 @@ pub enum Tool {
     Blot,
     /// Angular splinters strung between points of the trail.
     Shard,
+    /// Letters scattered along the way.
+    Type,
+    /// Threads tied between nearby points of the trail.
+    Web,
+    /// Branches growing out of the trail.
+    Roots,
+    /// The separate hairs of a dry brush.
+    Bristle,
+    /// A line shaken by sound.
+    Mic,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,12 +84,25 @@ pub struct Settings {
     pub chaos: f32,
     pub opacity: f32,
     /// Width of the line when only the line is drawn, or `None` to fill.
-    /// Has no effect on [`Tool::Ink`].
+    /// Tools that draw strokes of their own ignore it, though [`Tool::Web`] and
+    /// [`Tool::Bristle`] take the width.
     pub line: Option<f32>,
     /// Curves rather than straight segments, for [`Tool::Shape`] and [`Tool::Speed`].
     pub curved: bool,
     /// How far each shape may wander from the chosen colour, `0.0..=1.0`.
     pub drift: f32,
+    /// How many times the mark is turned around the centre. 1 for once.
+    pub folds: u32,
+    /// Smaller, fainter copies receding to the centre.
+    pub echoes: u32,
+    /// How far a slow noise field bends everything, `0.0..=1.0`.
+    pub bend: f32,
+    /// How far horizontal slices slip out of place, `0.0..=1.0`.
+    pub glitch: f32,
+    /// How much of the ink is gone at the far side of a shape, `0.0..=1.0`.
+    pub fade: f32,
+    /// How much sound decides the weight of the hand, `0.0..=1.0`.
+    pub sound: f32,
 }
 
 impl Default for Settings {
@@ -94,6 +117,12 @@ impl Default for Settings {
             line: None,
             curved: true,
             drift: 0.0,
+            folds: 1,
+            echoes: 0,
+            bend: 0.0,
+            glitch: 0.0,
+            fade: 0.0,
+            sound: 0.0,
         }
     }
 }
@@ -106,6 +135,8 @@ pub struct Sample {
     pub time: f32,
     /// `None` when the device cannot measure it.
     pub pressure: Option<f32>,
+    /// How loud it was, `0.0..=1.0`.
+    pub sound: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -125,13 +156,27 @@ pub struct Shape {
     pub opacity: f32,
     /// Stroke width, or `None` for a filled shape.
     pub line: Option<f32>,
+    pub fade: Option<Fade>,
+}
+
+/// Ink running out from one point to another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fade {
+    pub from: Point,
+    pub to: Point,
+    /// The share of the ink left at the end.
+    pub rest: f32,
 }
 
 impl Shape {
     pub fn bounds(&self) -> Option<Bounds> {
         let b = Bounds::of(self.contours.iter().flat_map(|c| c.points.iter().copied()))?;
-        // Room for the stroke and antialiasing.
-        Some(b.grow(1.0 + self.line.map_or(0.0, |w| w / 2.0)))
+        Some(b.grow(self.margin()))
+    }
+
+    /// Room for the stroke and antialiasing.
+    pub(crate) fn margin(&self) -> f32 {
+        1.0 + self.line.map_or(0.0, |w| w / 2.0)
     }
 }
 
@@ -139,44 +184,76 @@ impl Mark {
     /// `index` is the position of the mark in the drawing.
     pub fn expand(&self, seed: u64, index: usize) -> Vec<Shape> {
         let s = &self.settings;
-        let trail = pen::trail(&self.samples);
+        let trail = pen::trail(&self.samples, s.sound);
         if trail.is_empty() {
             return Vec::new();
         }
         let mut chance = Chance::new(seed, index as u64);
-        let bodies = match s.tool {
-            Tool::Ink => tools::ink(&trail, s, &mut chance),
+        let mut bodies = match s.tool {
             Tool::Shape => tools::shape(&trail, s, &mut chance),
             Tool::Speed => tools::speed(&self.samples, s, &mut chance),
+            Tool::Ink => tools::ink(&trail, s, &mut chance),
             Tool::Blot => tools::blot(&trail, s, &mut chance),
             Tool::Shard => tools::shard(&trail, s, &mut chance),
+            Tool::Type => tools::letters(&trail, s, &mut chance),
+            Tool::Web => tools::web(&trail, s, &mut chance),
+            Tool::Roots => tools::roots(&trail, s, &mut chance),
+            Tool::Bristle => tools::bristle(&trail, s, &chance),
+            Tool::Mic => tools::mic(&self.samples, s, &mut chance),
         };
-        let line = s.line.filter(|_| s.tool != Tool::Ink);
-        // Read after the shapes, so that colour never changes them.
-        let inks: Vec<Ink> = bodies.iter().map(|_| drift(s.ink, s.drift, &mut chance)).collect();
+        for contour in bodies.iter_mut().flat_map(|b| &mut b.contours) {
+            if s.bend > 0.0 {
+                affects::bend(contour, s.bend, seed);
+            }
+            if s.glitch > 0.0 {
+                affects::glitch(contour, s.glitch, seed);
+            }
+        }
+        let mut colours = chance.aside(DRIFT);
+        let inks: Vec<Ink> = bodies.iter().map(|_| drift(s.ink, s.drift, &mut colours)).collect();
+        let heading = chance.aside(FADE).unit() * std::f32::consts::TAU;
+        let fades: Vec<Option<Fade>> =
+            bodies.iter().map(|b| affects::fade(&b.contours, s.fade, heading)).collect();
+
         let mut shapes = Vec::new();
-        for &(flip_x, flip_y) in s.mirror.flips() {
-            let place = |p: &Point| {
-                pt(
-                    if flip_x { 2.0 * self.centre.x - p.x } else { p.x },
-                    if flip_y { 2.0 * self.centre.y - p.y } else { p.y },
-                )
-            };
-            shapes.extend(bodies.iter().zip(&inks).map(|(body, &ink)| {
-                Shape {
-                    contours: body
-                        .iter()
-                        .map(|c| Contour { points: c.points.iter().map(place).collect(), ..*c })
-                        .collect(),
-                    ink,
-                    opacity: s.opacity,
-                    line,
+        // The echoes lie under the mark itself, the faintest at the bottom.
+        for echo in (0..=s.echoes).rev() {
+            let scale = 0.86_f32.powi(echo as i32);
+            let opacity = s.opacity * 0.72_f32.powi(echo as i32);
+            for fold in 0..s.folds.max(1) {
+                let turn = std::f32::consts::TAU * fold as f32 / s.folds.max(1) as f32;
+                for &flip in s.mirror.flips() {
+                    let place = Placement::new(self.centre, scale, turn, flip);
+                    shapes.extend(bodies.iter().zip(&inks).zip(&fades).map(|((b, &ink), fade)| {
+                        Shape {
+                            contours: b
+                                .contours
+                                .iter()
+                                .map(|c| Contour {
+                                    points: c.points.iter().map(|&p| place.apply(p)).collect(),
+                                    ..*c
+                                })
+                                .collect(),
+                            ink,
+                            opacity: opacity * b.tone,
+                            line: b.line.map(|w| w * scale),
+                            fade: fade.map(|f| Fade {
+                                from: place.apply(f.from),
+                                to: place.apply(f.to),
+                                ..f
+                            }),
+                        }
+                    }));
                 }
-            }));
+            }
         }
         shapes
     }
 }
+
+/// Which [`Chance::aside`] each affect reads. The tools use the ones below.
+const DRIFT: u32 = 1000;
+const FADE: u32 = 1001;
 
 fn drift(ink: Ink, amount: f32, chance: &mut Chance) -> Ink {
     let Ink::Colour(colour) = ink else {

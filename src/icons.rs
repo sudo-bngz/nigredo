@@ -167,3 +167,103 @@ pub fn curved(p: &Painter, r: Rect, c: Color32) {
 pub fn angular(p: &Painter, r: Rect, c: Color32) {
     line(p, r, 1.4, c, &[(3.0, 15.0), (8.0, 6.0), (14.0, 18.0), (21.0, 8.0)]);
 }
+
+pub fn letters(p: &Painter, r: Rect, c: Color32) {
+    p.text(at(r, 8.5, 13.0), Align2::CENTER_CENTER, "A", FontId::proportional(20.0), c);
+    p.text(at(r, 18.0, 6.0), Align2::CENTER_CENTER, "g", FontId::proportional(12.0), c);
+    p.text(at(r, 19.0, 18.5), Align2::CENTER_CENTER, "7", FontId::proportional(10.0), c);
+}
+
+pub fn web(p: &Painter, r: Rect, c: Color32) {
+    // Straight threads whose envelope is a curve.
+    for i in 0..=6 {
+        let t = i as f32 * 3.0;
+        line(p, r, 1.0, c, &[(3.0, 3.0 + t), (3.0 + t, 21.0)]);
+        line(p, r, 0.8, c, &[(21.0, 21.0 - t), (21.0 - t, 3.0)]);
+    }
+}
+
+pub fn roots(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 2.4, c, &[(12.0, 2.0), (11.0, 8.0), (13.0, 13.0)]);
+    line(p, r, 1.5, c, &[(13.0, 13.0), (11.0, 17.0), (12.0, 22.0)]);
+    line(p, r, 1.5, c, &[(11.0, 8.0), (6.0, 11.0), (4.0, 17.0), (2.0, 19.0)]);
+    line(p, r, 1.5, c, &[(13.0, 13.0), (17.0, 15.0), (19.0, 20.0)]);
+    line(p, r, 1.0, c, &[(6.0, 11.0), (8.0, 15.0), (7.0, 20.0)]);
+    line(p, r, 1.0, c, &[(17.0, 15.0), (22.0, 15.0)]);
+}
+
+pub fn bristle(p: &Painter, r: Rect, c: Color32) {
+    for (i, (from, to)) in
+        [(2.0, 19.0), (4.0, 22.0), (1.0, 14.0), (3.0, 23.0), (6.0, 20.0), (2.0, 17.0)]
+            .into_iter()
+            .enumerate()
+    {
+        let y = 4.0 + i as f32 * 3.2;
+        let width = if i % 2 == 0 { 1.8 } else { 1.0 };
+        line(p, r, width, c, &[(from, y + 1.5), ((from + to) / 2.0, y - 0.5), (to, y)]);
+    }
+}
+
+pub fn mic(p: &Painter, r: Rect, c: Color32) {
+    p.rect_filled(Rect::from_min_max(at(r, 9.0, 2.0), at(r, 15.0, 14.0)), 3.0, c);
+    let cradle: Vec<_> = (0..=10)
+        .map(|i| {
+            let a = TAU / 2.0 * i as f32 / 10.0;
+            (12.0 - a.cos() * 7.0, 10.0 + a.sin() * 7.5)
+        })
+        .collect();
+    line(p, r, 1.5, c, &cradle);
+    line(p, r, 1.5, c, &[(12.0, 17.5), (12.0, 22.0)]);
+    line(p, r, 1.5, c, &[(8.0, 22.0), (16.0, 22.0)]);
+}
+
+pub fn kaleidoscope(p: &Painter, r: Rect, c: Color32) {
+    for i in 0..6 {
+        let a = TAU * i as f32 / 6.0;
+        let on = |turn: f32, radius: f32| {
+            (12.0 + (a + turn).cos() * radius, 12.0 + (a + turn).sin() * radius)
+        };
+        fill(p, r, c, &[on(0.0, 2.5), on(0.35, 7.0), on(0.0, 11.0), on(-0.35, 7.0)]);
+    }
+}
+
+pub fn echo(p: &Painter, r: Rect, c: Color32) {
+    for (i, radius) in [10.5, 7.5, 5.0, 3.0].into_iter().enumerate() {
+        let ink = c.gamma_multiply(1.0 - i as f32 * 0.22);
+        p.circle_stroke(r.center(), radius * r.width() / 24.0, Stroke::new(1.5, ink));
+    }
+}
+
+pub fn displace(p: &Painter, r: Rect, c: Color32) {
+    for row in 0..4 {
+        let wave: Vec<_> = (0..=16)
+            .map(|i| {
+                let x = 2.0 + i as f32 * 1.25;
+                let swell = (-((x - 13.0) / 5.0).powi(2)).exp() * 4.5;
+                (x, 7.0 + row as f32 * 4.5 - swell)
+            })
+            .collect();
+        line(p, r, 1.4, c, &wave);
+    }
+}
+
+pub fn glitch(p: &Painter, r: Rect, c: Color32) {
+    for (y, x, h) in [(3.0, 5.0, 4.0), (8.0, 9.0, 3.0), (12.0, 2.0, 2.0), (15.0, 6.0, 6.0)] {
+        p.rect_filled(Rect::from_min_max(at(r, x, y), at(r, x + 13.0, y + h)), 0.0, c);
+    }
+}
+
+pub fn gradient(p: &Painter, r: Rect, c: Color32) {
+    for i in 0..10 {
+        let x = 2.0 + i as f32 * 2.0;
+        let part = Rect::from_min_max(at(r, x, 4.0), at(r, x + 2.0, 20.0));
+        p.rect_filled(part, 0.0, c.gamma_multiply(1.0 - i as f32 / 10.0));
+    }
+}
+
+pub fn sound(p: &Painter, r: Rect, c: Color32) {
+    for (i, h) in [3.0, 7.0, 10.0, 5.0, 8.0, 2.5].into_iter().enumerate() {
+        let x = 3.0 + i as f32 * 3.6;
+        line(p, r, 2.0, c, &[(x, 12.0 - h), (x, 12.0 + h)]);
+    }
+}

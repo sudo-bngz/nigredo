@@ -5,21 +5,24 @@ use eframe::egui::{
     Rect, Sense, TouchPhase, Ui, ViewportCommand,
 };
 use nigredo::geometry::pt;
-use nigredo::{Colour, Drawing, Ink, Mark, Mirror, Sample, Settings, Tool, export};
+use nigredo::{Colour, Drawing, Ink, Mark, Sample, Settings, Tool, export};
 
+use crate::ear::Ear;
 use crate::surface::Surface;
+use crate::toolbar::Affect;
 use crate::{tablet, toolbar};
 
 const HELP: &str = "\
 f v i b s    shapes, speed, ink, blots, shards
+l w g u a    letters, web, roots, brush, audio
 up down      size
 left right   chaos
 o            style: fill or line
 x            foreground or background colour
 t            opacity: 100, 50, 15
-m            mirror: x, y, both, off
-c            color switcher
-d            blindness: see the mark once it is done
+m k p        mirror, kaleidoscope, echo
+j q y        displace, glitch, gradient
+c n d        color switcher, sound, blindness
 r            reroll: same gestures, new chance
 e            export svg and png
 cmd/ctrl n   clear: new sheet
@@ -41,7 +44,18 @@ pub struct App {
     wet: Option<Mark>,
     surface: Option<Surface>,
     canvas: Rect,
+    /// The space the toolbar took in the last frame.
+    bar_height: f32,
+    /// The open audio input, or why it could not be opened.
+    pub ear: Option<Result<Ear, String>>,
+    /// The chosen input, or `None` for the default one.
+    pub input: Option<String>,
+    /// The inputs offered in the menu, read when it opens.
+    pub inputs: Vec<String>,
+    pub gain: f32,
     touch_force: Option<f32>,
+    /// Whether drawing the current mark has become slow.
+    heavy: bool,
     last_frame: f64,
     out: PathBuf,
     pub note: String,
@@ -62,7 +76,13 @@ impl App {
             wet: None,
             surface: None,
             canvas: Rect::NOTHING,
+            bar_height: 0.0,
+            ear: None,
+            input: None,
+            inputs: Vec::new(),
+            gain: 1.0,
             touch_force: None,
+            heavy: false,
             last_frame: 0.0,
             out,
             note: String::new(),
@@ -85,6 +105,11 @@ impl App {
             (Tool::Ink, Key::I),
             (Tool::Blot, Key::B),
             (Tool::Shard, Key::S),
+            (Tool::Type, Key::L),
+            (Tool::Web, Key::W),
+            (Tool::Roots, Key::G),
+            (Tool::Bristle, Key::U),
+            (Tool::Mic, Key::A),
         ] {
             if hit(key) {
                 s.tool = tool;
@@ -114,8 +139,18 @@ impl App {
         if hit(Key::X) {
             self.swap_ink();
         }
-        if hit(Key::C) {
-            self.toggle_drift();
+        for (affect, key) in [
+            (Affect::Kaleidoscope, Key::K),
+            (Affect::Echo, Key::P),
+            (Affect::Displace, Key::J),
+            (Affect::Glitch, Key::Q),
+            (Affect::Gradient, Key::Y),
+            (Affect::Switcher, Key::C),
+            (Affect::Sound, Key::N),
+        ] {
+            if hit(key) {
+                affect.toggle(&mut self.settings);
+            }
         }
         if hit(Key::D) {
             self.blind = !self.blind;
@@ -179,13 +214,28 @@ impl App {
         }
     }
 
-    pub fn toggle_mirror(&mut self) {
-        let off = self.settings.mirror == Mirror::Off;
-        self.settings.mirror = if off { Mirror::LeftRight } else { Mirror::Off };
+    /// Opens or closes the audio input to match what is in use.
+    fn listen(&mut self, ui: &Ui) {
+        let wanted = self.settings.tool == Tool::Mic || self.settings.sound > 0.0;
+        if matches!(&self.ear, Some(Ok(ear)) if ear.is_lost()) {
+            self.ear = Some(Err("the audio input was lost".into()));
+        }
+        if !wanted {
+            self.ear = None;
+        } else if self.ear.is_none() {
+            self.ear = Some(Ear::open(self.input.as_deref()));
+        }
+        if matches!(self.ear, Some(Ok(_))) {
+            // Keeps the meter alive, and the mark while the hand rests.
+            ui.ctx().request_repaint();
+        }
     }
 
-    pub fn toggle_drift(&mut self) {
-        self.settings.drift = if self.settings.drift > 0.0 { 0.0 } else { 0.4 };
+    pub fn level(&self) -> f32 {
+        match &self.ear {
+            Some(Ok(ear)) => ear.level(self.gain),
+            _ => 0.0,
+        }
     }
 
     pub fn reroll(&mut self) {
@@ -235,6 +285,8 @@ impl App {
                         samples: Vec::new(),
                         centre: pt(size.x / 2.0, size.y / 2.0),
                     });
+                    self.note.clear();
+                    self.heavy = false;
                     self.sample(pos, time);
                 }
                 Event::PointerMoved(pos) => {
@@ -249,22 +301,41 @@ impl App {
             }
         }
 
+        // Sound goes on while the hand rests, and must go on drawing.
+        if moves == 0
+            && self.ear.is_some()
+            && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
+        {
+            self.sample(pos, now);
+        }
+
         let after = self.wet.as_ref().map(|m| m.samples.len());
         if after != before
             && !self.blind
             && let (Some(mark), Some(surface)) = (&self.wet, &mut self.surface)
         {
-            surface.show_wet(&mark.expand(self.drawing.seed, self.drawing.marks.len()));
+            // Echoes are the first to go when the machine cannot follow the hand.
+            // They come back once the mark is finished.
+            let settings = Settings {
+                echoes: if self.heavy { 0 } else { mark.settings.echoes },
+                ..mark.settings
+            };
+            let preview = Mark { settings, samples: mark.samples.clone(), centre: mark.centre };
+            let start = std::time::Instant::now();
+            surface.show_wet(&preview.expand(self.drawing.seed, self.drawing.marks.len()));
+            self.heavy |= start.elapsed().as_millis() > 30;
         }
     }
 
     fn sample(&mut self, pos: Pos2, time: f64) {
+        let sound = self.level();
         if let Some(mark) = &mut self.wet {
             let at = pos - self.canvas.min;
             mark.samples.push(Sample {
                 at: pt(at.x, at.y),
                 time: time as f32,
                 pressure: tablet::pressure().or(self.touch_force),
+                sound,
             });
         }
     }
@@ -281,7 +352,7 @@ impl App {
     fn show_canvas(&mut self, ui: &mut Ui) {
         let (canvas, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
         // The toolbar floats over the sheet, so hiding it moves nothing.
-        let bar = Rect::from_min_size(canvas.min, egui::vec2(canvas.width(), toolbar::HEIGHT));
+        let bar = Rect::from_min_size(canvas.min, egui::vec2(canvas.width(), self.bar_height));
         // The click that closes a menu must not leave a mark.
         let open = !Popup::is_any_open(ui.ctx())
             && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
@@ -318,7 +389,18 @@ impl App {
             ui.painter().galley(area.min, galley, Color32::WHITE);
         }
         if self.bar {
-            toolbar::show(self, ui, bar);
+            self.bar_height = toolbar::show(self, ui, canvas);
+        }
+        if !self.note.is_empty() {
+            let galley = ui.painter().layout_no_wrap(
+                self.note.clone(),
+                FontId::proportional(12.0),
+                Color32::WHITE,
+            );
+            let corner = canvas.left_bottom() + egui::vec2(18.0, -16.0 - galley.size().y);
+            let area = Rect::from_min_size(corner, galley.size());
+            ui.painter().rect_filled(area.expand(7.0), 4.0, Color32::from_black_alpha(200));
+            ui.painter().galley(corner, galley, Color32::WHITE);
         }
     }
 }
@@ -326,6 +408,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.keys(ui);
+        self.listen(ui);
         self.show_canvas(ui);
     }
 }

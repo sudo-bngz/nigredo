@@ -18,6 +18,8 @@ It shares ideas with it, not code.
 cargo run --release
 ```
 
+On Linux this needs the ALSA headers (`libasound2-dev` on Debian and Ubuntu).
+
 `--seed N` starts from a given seed. `--out DIR` chooses where exports go; the
 default is a `nigredo` folder in your pictures.
 
@@ -27,7 +29,7 @@ The toolbar follows the original: style, line weight, colour and opacity, then t
 menus. **Create** chooses what your hand makes, **Affect** what happens to it. The
 strip below shows the options of whatever is active.
 
-![The tools: ink, shapes, blots, shards and speed shapes](docs/sheet.png)
+![Ten tools, then five of the affects](docs/sheet.png)
 
 | Create | Key | |
 | --- | --- | --- |
@@ -36,11 +38,22 @@ strip below shows the options of whatever is active.
 | Ink | `i` | a line that follows the weight of your hand |
 | Blots | `b` | soft stains |
 | Shards | `s` | angular splinters |
+| Type Shapes | `l` | letters scattered along the way |
+| Web | `w` | threads tied between nearby points of your line |
+| Roots | `g` | branches growing out of your line |
+| Dry Brush | `u` | separate hairs that run out of ink |
+| Mic Shapes | `a` | a line shaken by sound |
 
 | Affect | Key | |
 | --- | --- | --- |
 | Mirror | `m` | x, y, both |
+| Kaleidoscope | `k` | 2 to 12 turns around the centre |
+| Echo | `p` | smaller, fainter copies receding to the centre |
+| Displace | `j` | a slow field bends everything |
+| Glitch | `q` | horizontal slices slip out of place |
+| Gradient | `y` | the ink runs out across each shape |
 | Color Switcher | `c` | each shape wanders from your colour |
+| Sound | `n` | what is heard sets the weight of your hand, for any tool |
 | Blindness | `d` | you see the mark only once it is done |
 
 | Key | |
@@ -57,6 +70,20 @@ strip below shows the options of whatever is active.
 | `h` | help |
 
 Changing the background colour also changes everything drawn with it.
+
+Affects add up. Displace and Glitch belong to the drawing, not to the mark:
+everything is bent and cut in the same places.
+
+### Sound
+
+Mic Shapes and Sound listen to an audio input. Choose it in the strip, where
+there is also a meter and a gain. On an interface with several inputs, the
+loudest one counts. Nigredo keeps only how loud it was, never the sound, and
+closes the input as soon as nothing uses it.
+
+macOS asks for the microphone on behalf of the application that started nigredo,
+which is your terminal. If the meter stays still, allow it in System Settings,
+Privacy & Security, Microphone.
 
 There is no undo.
 
