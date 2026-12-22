@@ -58,7 +58,7 @@ fn straight(pixmap: &Pixmap) -> Vec<u8> {
 }
 
 fn opaque(rgba: &[u8]) -> Vec<u8> {
-    rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+    rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
 }
 
 fn jpeg(rgba: &[u8], o: &Options) -> Result<Vec<u8>, Error> {

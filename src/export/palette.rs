@@ -23,7 +23,7 @@ impl Palette {
         for picture in pictures {
             // A large picture is only sampled, on a prime step to avoid columns.
             let step = if picture.len() > 8_000_000 { 7 } else { 1 };
-            for p in picture.chunks_exact(4).step_by(step).filter(|p| p[3] >= 128) {
+            for p in picture.as_chunks::<4>().0.iter().step_by(step).filter(|p| p[3] >= 128) {
                 *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
             }
         }
@@ -62,7 +62,7 @@ impl Palette {
         // Two rows of errors, with a margin on each side.
         let mut errors = [vec![[0i32; 3]; width + 2], vec![[0i32; 3]; width + 2]];
         let mut out = Vec::with_capacity(rgba.len() / 4);
-        for (i, p) in rgba.chunks_exact(4).enumerate() {
+        for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
             let x = i % width;
             if x == 0 && i > 0 {
                 errors.swap(0, 1);
