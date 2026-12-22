@@ -8,9 +8,10 @@ use super::{Id, Input, Kind, Module, Patch};
 use crate::affects;
 use crate::chance::{Chance, hash};
 use crate::drawing::Scene;
-use crate::geometry::{Contour, Placement, Point, Station};
-use crate::mark::{Fade, Ink, Shape};
+use crate::geometry::{Placement, Point, Station};
+use crate::mark::{Ink, Shape};
 use crate::pen;
+use crate::timeline::Turned;
 use crate::tools::{self, Dials};
 use crate::track::Part;
 
@@ -26,6 +27,8 @@ pub struct Env<'a> {
     pub scene: Scene<'a>,
     /// The position of the mark in the drawing.
     pub mark: u64,
+    /// Knobs that the film turns.
+    pub turned: &'a [Turned],
 }
 
 /// A shape on its way through the patch.
@@ -42,6 +45,8 @@ struct Player<'a> {
     modules: HashMap<Id, &'a Module>,
     cables: HashMap<(Id, Input), ((Id, u8), f32)>,
     env: Env<'a>,
+    /// The knobs that the film turns, and to what position.
+    turned: HashMap<(Id, usize), f32>,
     raw: Vec<Station>,
     trail: Vec<Station>,
     start: f32,
@@ -74,8 +79,15 @@ pub fn read_control(
     start: f32,
     scene: Scene,
 ) -> Vec<f32> {
-    let env =
-        Env { ink: Ink::Paper, opacity: 1.0, line: None, centre: Point::default(), scene, mark: 0 };
+    let env = Env {
+        ink: Ink::Paper,
+        opacity: 1.0,
+        line: None,
+        centre: Point::default(),
+        scene,
+        mark: 0,
+        turned: &[],
+    };
     let mut player = Player::new(patch, env, Vec::new());
     player.start = start;
     at.iter().map(|at| player.control(from, at)).collect()
@@ -83,9 +95,14 @@ pub fn read_control(
 
 impl<'a> Player<'a> {
     fn new(patch: &'a Patch, env: Env<'a>, raw: Vec<Station>) -> Self {
+        let turned = env.turned.iter().filter_map(|t| {
+            let mut same = patch.modules.iter().filter(|m| m.kind == t.kind);
+            Some(((same.nth(usize::from(t.nth))?.id, usize::from(t.knob)), t.position))
+        });
         Self {
             modules: patch.modules.iter().map(|m| (m.id, m)).collect(),
             cables: patch.cables.iter().map(|c| (c.to, (c.from, c.amount))).collect(),
+            turned: turned.collect(),
             env,
             trail: pen::round(&raw),
             start: raw.first().map_or(0.0, |s| s.time),
@@ -99,7 +116,12 @@ impl<'a> Player<'a> {
         let Some(knob) = m.kind.spec().knobs.get(i) else {
             return 0.0;
         };
-        let rest = m.knobs.get(i).copied().unwrap_or(0.0);
+        let mut rest = m.knobs.get(i).copied().unwrap_or(0.0);
+        if !self.turned.is_empty()
+            && let Some(position) = self.turned.get(&(m.id, i))
+        {
+            rest = *position;
+        }
         let turned = match self.cables.get(&(m.id, Input::Knob(i as u8))) {
             Some(&(from, amount)) => rest + self.control(from, at) * amount,
             None => rest,
@@ -163,7 +185,7 @@ impl<'a> Player<'a> {
                     _ => at.along / 400.0,
                 } * self.knob(m, 1, at);
                 let clock = self.env.scene.clock;
-                let now = excerpt.from + (clock.now - late).rem_euclid(clock.length.max(0.01));
+                let now = excerpt.at((clock.now - late).rem_euclid(clock.length.max(0.01)));
                 let part = Part::ALL[usize::from(out).min(Part::ALL.len() - 1)];
                 excerpt.track.read(part, now, self.knob(m, 0, at))
             }
@@ -468,16 +490,6 @@ fn each(bodies: &[Body], mut change: impl FnMut(&mut Body)) -> Vec<Body> {
 }
 
 fn placed(b: &Body, place: &Placement, scale: f32) -> Body {
-    let s = &b.shape;
-    let shape = Shape {
-        contours: s
-            .contours
-            .iter()
-            .map(|c| Contour { points: c.points.iter().map(|&p| place.apply(p)).collect(), ..*c })
-            .collect(),
-        line: s.line.map(|w| w * scale),
-        fade: s.fade.map(|f| Fade { from: place.apply(f.from), to: place.apply(f.to), ..f }),
-        ..*s
-    };
+    let shape = b.shape.placed(place, scale);
     Body { shape, key: b.key, born: Station { at: place.apply(b.born.at), ..b.born } }
 }

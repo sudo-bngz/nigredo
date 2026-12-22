@@ -7,6 +7,7 @@ use tiny_skia::{BlendMode, Pixmap, PixmapMut, PixmapPaint, PixmapRef, Transform}
 
 use crate::mark::{Ink, Mark};
 use crate::raster;
+use crate::timeline::{Clip, Lane};
 
 /// How a layer mixes with what is under it. The names are those of image editors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +79,10 @@ pub struct Layer {
     pub opacity: f32,
     pub blend: Blend,
     pub marks: Vec<Placed>,
+    /// When it is in the film, in order, or `None` for all the time.
+    pub clips: Option<Vec<Clip>>,
+    /// What moves in it as the film goes.
+    pub lanes: Vec<Lane>,
 }
 
 impl Layer {
@@ -89,6 +94,8 @@ impl Layer {
             opacity: 1.0,
             blend: Blend::Normal,
             marks: Vec::new(),
+            clips: None,
+            lanes: Vec::new(),
         }
     }
 

@@ -65,8 +65,12 @@ impl Projector {
         std::thread::spawn(move || {
             let mut stage: Option<(Arc<Drawing>, [u32; 2], View, Stage)> = None;
             while let Ok(shot) = todo.recv() {
-                let ready = stage.as_ref().is_some_and(|(d, size, view, _)| {
-                    Arc::ptr_eq(d, &shot.drawing) && *size == shot.size && *view == shot.view
+                let ready = stage.as_mut().is_some_and(|(d, size, view, stage)| {
+                    let same = Arc::ptr_eq(d, &shot.drawing) || stage.retime(&shot.drawing);
+                    if same {
+                        *d = shot.drawing.clone();
+                    }
+                    same && *size == shot.size && *view == shot.view
                 });
                 if !ready {
                     let [w, h] = shot.size;

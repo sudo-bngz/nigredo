@@ -55,6 +55,9 @@ pub struct Excerpt {
     pub track: Arc<Track>,
     /// Where it begins in the track, in seconds.
     pub from: f32,
+    /// After how many seconds it starts again, when the film is longer than the
+    /// music.
+    pub every: Option<f32>,
 }
 
 impl Excerpt {
@@ -63,12 +66,24 @@ impl Excerpt {
         (f64::from(self.from.max(0.0)) * f64::from(RATE)).round() as usize
     }
 
+    /// What moment of the track is heard at a moment of the film.
+    pub fn at(&self, now: f32) -> f32 {
+        self.from + self.every.map_or(now, |every| now.rem_euclid(every.max(0.01)))
+    }
+
+    /// One frame of a film that is `round` frames long.
+    pub fn frame(&self, round: usize, i: usize) -> [f32; 2] {
+        let every = self.every.map_or(round, |s| (f64::from(s) * f64::from(RATE)).round() as usize);
+        let turn = every.clamp(1, round.max(1));
+        self.track.frame(self.first(), turn, i % round.max(1))
+    }
+
     /// The sound of a loop of this length, repeated for as long as `whole`.
     pub fn sound(&self, length: f32, whole: f32) -> Vec<i16> {
         let frames = |s: f32| (f64::from(s) * f64::from(RATE)).round() as usize;
-        let (first, round) = (self.first(), frames(length).max(1));
+        let round = frames(length).max(1);
         (0..frames(whole))
-            .flat_map(|i| self.track.frame(first, round, i))
+            .flat_map(|i| self.frame(round, i))
             .map(|v| (v * 32_768.0) as i16)
             .collect()
     }

@@ -16,17 +16,21 @@ use nigredo::export::{Area, Format, Motion, Options};
 use nigredo::geometry::{Point, pt};
 use nigredo::patch::{Family, Group, Kind, PRESETS, Preset};
 use nigredo::track::{Excerpt, Track};
-use nigredo::{Clock, Colour, Drawing, Ink, Mark, Mirror, Patch, Sample, Settings, Tool, export};
+use nigredo::{
+    Clip, Clock, Colour, Drawing, Ink, Lane, Layer, Mark, Mirror, Patch, Sample, Settings, Side,
+    Target, Tool, Transition, Way, export,
+};
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-const PAGES: [(&str, &str); 9] = [
+const PAGES: [(&str, &str); 10] = [
     ("index", "Start"),
     ("examples", "Examples"),
     ("draw", "Draw"),
     ("layers", "Layers"),
     ("patch", "Patch"),
     ("motion", "Motion"),
+    ("arrange", "Arrange"),
     ("music", "Music"),
     ("export", "Export"),
     ("presets", "Presets"),
@@ -88,7 +92,7 @@ impl Art {
     /// Plays this many bars of the groove.
     fn music(self, groove: &Arc<Track>, bars: f32) -> Self {
         let mut art = self.film(bars * 240.0 / groove.tempo);
-        art.drawing.excerpt = Some(Excerpt { track: groove.clone(), from: 0.0 });
+        art.drawing.excerpt = Some(Excerpt { track: groove.clone(), from: 0.0, every: None });
         art
     }
 }
@@ -280,6 +284,39 @@ fn clip(groove: &Arc<Track>, step: usize) -> Art {
     art((360.0, 640.0), marks).paper(NIGHT).music(groove, if step > 2 { 4.0 } else { 2.0 })
 }
 
+/// One layer that comes and goes in this way.
+fn transition(way: Way) -> Art {
+    let c = pt(150.0, 150.0);
+    let mut made = art((300.0, 300.0), vec![by_hand(plain(Tool::Roots), bow(c, 95.0), c)]);
+    let t = Transition { way, seconds: 1.0, side: Side::Right };
+    made.drawing.layers[0].clips = Some(vec![Clip { enter: t, leave: t, ..Clip::new(0.2, 3.4) }]);
+    made.film(3.6)
+}
+
+/// Three layers, one after the other, and a knob that follows a line.
+fn arranged() -> Art {
+    let c = pt(400.0, 225.0);
+    let put = |name: &str, samples| patched((preset(name).make)(), BONE, samples, c);
+    let mut made = art((800.0, 450.0), vec![put("Mycelium", wave(c, 560.0, 90.0))]).paper(NIGHT);
+    let d = &mut made.drawing;
+    for mark in [put("Rosette", bow(c, 120.0)), put("Coral", wave(c, 620.0, 70.0))] {
+        d.layers.push(Layer::new("Next"));
+        d.active += 1;
+        d.draw(mark);
+    }
+    let by = |way| Transition { way, seconds: 1.0, side: Side::Right };
+    let clip = |from, to, enter, leave| {
+        Some(vec![Clip { enter: by(enter), leave: by(leave), ..Clip::new(from, to) }])
+    };
+    d.layers[0].clips = clip(0.0, 4.0, Way::Draw, Way::Wipe);
+    d.layers[1].clips = clip(3.0, 7.0, Way::Wipe, Way::Iris);
+    d.layers[2].clips = clip(6.0, 10.0, Way::Iris, Way::Dissolve);
+    let turn = |v: f32| Target::Turn.knob().position(v);
+    d.layers[1].lanes =
+        vec![Lane { target: Target::Turn, points: vec![(3.0, turn(-60.0)), (7.0, turn(120.0))] }];
+    made.film(10.0)
+}
+
 fn sleeve() -> Art {
     let c = pt(310.0, 310.0);
     let put = |name: &str, ink, samples| patched((preset(name).make)(), ink, samples, c);
@@ -322,7 +359,11 @@ fn make(name: &str, groove: &Arc<Track>) -> Option<Art> {
         let samples = if settings.folds > 1 { bow(pt(170.0, 150.0), 60.0) } else { bow(c, 95.0) };
         return Some(art((300.0, 300.0), vec![by_hand(settings, samples, c)]));
     }
+    if let Some(way) = name.strip_prefix("way-") {
+        return Way::ALL.into_iter().find(|w| slug(w.name()) == way).map(transition);
+    }
     Some(match name {
+        "arranged" => arranged(),
         "hero" => hero(groove),
         "creature-1" => creature(1),
         "creature-2" => creature(2),
@@ -474,6 +515,14 @@ impl Guide {
                     let caption =
                         format!("<b>{}</b> <kbd>{key}</kbd><br>{}", spec.name, spec.about);
                     html += &self.art(&format!("affect-{}", slug(spec.name)), &caption)?;
+                }
+                Ok(html + "</div>")
+            }
+            "ways" => {
+                let mut html = String::from("<div class=\"grid\">");
+                for way in Way::ALL.into_iter().filter(|w| *w != Way::Cut) {
+                    let caption = format!("<b>{}</b><br>{}", way.name(), way.about());
+                    html += &self.art(&format!("way-{}", slug(way.name())), &caption)?;
                 }
                 Ok(html + "</div>")
             }

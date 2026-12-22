@@ -6,7 +6,7 @@ use svg2pdf::usvg;
 
 use super::{Error, Options};
 use crate::drawing::Drawing;
-use crate::geometry::Step;
+use crate::geometry::{Step, pt};
 use crate::layer::{Blend, Placed};
 use crate::mark::{Colour, Ink, Shape};
 use crate::render::View;
@@ -28,14 +28,25 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
         let _ = writeln!(out, "<rect {area} fill=\"{}\"/>", hex(paper));
     }
     let mut pen = Pen::default();
+    let middle = pt(x + w / 2.0, y + h / 2.0);
     for (i, layer) in drawing.visible().enumerate() {
+        // A moment of the film, where the layer may be elsewhere, or away.
+        let pose = if drawing.plays { layer.pose(drawing.clock.now) } else { None };
+        if drawing.plays && pose.is_none() {
+            continue;
+        }
+        let opacity = pose.map_or(layer.opacity, |p| p.opacity);
+        let place = pose.and_then(|p| Some((p.placement(middle, (w, h))?, p.size)));
+        let expand = |p: &Placed| {
+            let shapes = drawing.expand(layer, p).into_iter();
+            shapes.map(move |s| place.map_or_else(|| s.clone(), |(at, size)| s.placed(&at, size)))
+        };
         // On paper alone, paper ink is only a colour. Elsewhere it has to open
         // the layer, which takes masks.
         let covers = i == 0 && layer.is_plain() && view.paper.is_some();
         let mut body = String::new();
         for marks in layer.marks.chunk_by(|a, b| erases(a) == erases(b)) {
-            let shapes =
-                || marks.iter().flat_map(|p| p.mark.expand_at(drawing.scene(drawing.clock), p.id));
+            let shapes = || marks.iter().flat_map(expand);
             if covers || !erases(&marks[0]) {
                 for shape in shapes() {
                     pen.draw(&mut body, &shape, &hex(shape.ink.on(drawing.paper)));
@@ -55,8 +66,8 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
         }
         let name = layer.name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
         let mut look = String::new();
-        if layer.opacity < 1.0 {
-            let _ = write!(look, " opacity=\"{:.2}\"", layer.opacity);
+        if opacity < 1.0 {
+            let _ = write!(look, " opacity=\"{opacity:.2}\"");
         }
         if layer.blend != Blend::Normal {
             let mode = layer.blend.name().to_lowercase();

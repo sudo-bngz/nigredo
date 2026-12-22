@@ -63,6 +63,9 @@ pub struct Drawing {
     pub clock: Clock,
     /// The music it moves to.
     pub excerpt: Option<Excerpt>,
+    /// It is a moment of the film: layers come and go, and knobs move. A still
+    /// drawing shows all of it at rest.
+    pub plays: bool,
 }
 
 impl Default for Drawing {
@@ -80,6 +83,7 @@ impl Drawing {
             active: 0,
             clock: Clock::default(),
             excerpt: None,
+            plays: false,
         }
     }
 
@@ -114,10 +118,16 @@ impl Drawing {
         self.layers.iter().filter(|l| l.visible)
     }
 
+    /// The shapes of a mark as they are at this moment, in its layer.
+    pub fn expand(&self, layer: &Layer, placed: &Placed) -> Vec<Shape> {
+        let turned = if self.plays { layer.turned(self.clock.now) } else { Vec::new() };
+        placed.mark.expand_turned(self.scene(self.clock), placed.id, &turned)
+    }
+
     /// Whether a mark has ink around this point. Paper ink counts too.
-    pub fn touches(&self, placed: &Placed, at: Point) -> bool {
+    pub fn touches(&self, layer: &Layer, placed: &Placed, at: Point) -> bool {
         const SIDE: u32 = 9;
-        let shapes = placed.mark.expand_at(self.scene(self.clock), placed.id);
+        let shapes = self.expand(layer, placed);
         let near = |b: Bounds| {
             let reach = SIDE as f32;
             at.x > b.x0 - reach && at.x < b.x1 + reach && at.y > b.y0 - reach && at.y < b.y1 + reach
@@ -135,8 +145,8 @@ impl Drawing {
     }
 
     /// The space that a mark takes.
-    pub fn bounds(&self, placed: &Placed) -> Option<Bounds> {
-        let shapes = placed.mark.expand_at(self.scene(self.clock), placed.id);
+    pub fn bounds(&self, layer: &Layer, placed: &Placed) -> Option<Bounds> {
+        let shapes = self.expand(layer, placed);
         shapes.iter().filter_map(Shape::bounds).reduce(Bounds::union)
     }
 
@@ -146,12 +156,15 @@ impl Drawing {
     }
 
     pub fn shapes(&self) -> impl Iterator<Item = Shape> + '_ {
-        let marks = self.visible().flat_map(|l| &l.marks);
-        marks.flat_map(|p| p.mark.expand_at(self.scene(self.clock), p.id))
+        let there = |l: &&Layer| !self.plays || l.pose(self.clock.now).is_some();
+        let layers = self.visible().filter(there);
+        layers.flat_map(|l| l.marks.iter().flat_map(|p| self.expand(l, p)))
     }
 
     /// Whether anything changes as the clock runs.
     pub fn moves(&self) -> bool {
-        self.visible().flat_map(|l| &l.marks).any(|p| p.mark.moves())
+        self.visible().any(|l| {
+            !l.marks.is_empty() && (l.is_timed() || l.marks.iter().any(|p| p.mark.moves()))
+        })
     }
 }

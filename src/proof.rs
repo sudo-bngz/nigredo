@@ -159,8 +159,12 @@ fn first_frame(drawing: &Drawing, job: &Job) -> Result<ColorImage, Error> {
         ..o.clone()
     };
     // The film begins at 0, wherever the drawing was paused.
-    let clock = o.motion().clock(0).unwrap_or(drawing.clock);
-    let drawing = Drawing { clock, ..drawing.clone() };
+    let first = o.motion().clock(0);
+    let drawing = Drawing {
+        clock: first.unwrap_or(drawing.clock),
+        plays: drawing.plays || first.is_some(),
+        ..drawing.clone()
+    };
     let png = export::encode(&drawing, job.source, &picture, &mut |_| true)?;
     decode(&png, Format::Png).map(|p| on_screen(&p)).map_err(failed)
 }

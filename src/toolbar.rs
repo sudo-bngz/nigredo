@@ -17,7 +17,7 @@ use crate::icons::{self, Icon};
 use crate::music::{Music, OUTLINE};
 use crate::sheet::{SHEETS, Sheet};
 
-const COMMAND: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+pub const COMMAND: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 const ROW: f32 = 58.0;
 const STRIP: f32 = 26.0;
 
@@ -270,6 +270,11 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if layers.on_hover_text("Show or hide the layers (Cmd/Ctrl L)").clicked() {
         app.panel.open = !app.panel.open;
     }
+    let arrange = button(ui, "Arrange", false, icons::tracks);
+    let hint = format!("The layers in time: clips, automation, transitions ({COMMAND} T)");
+    if arrange.on_hover_text(hint).clicked() {
+        app.toggle_arrange(ui);
+    }
     let runs = app.film.as_ref().is_some_and(|f| f.runs);
     let (name, picture): (_, Icon) =
         if runs { ("Pause", icons::pause) } else { ("Play", icons::play) };
@@ -419,9 +424,9 @@ fn film_options(app: &mut App, ui: &mut Ui) {
     label(ui, "Loop");
     let share = film.now / app.length;
     let mut root = app.length.sqrt();
-    slider(ui, 80.0, &mut root, 1.0..=60f32.sqrt());
+    slider(ui, 80.0, &mut root, 1.0..=app.length.max(60.0).sqrt());
     let length = (root * root * 2.0).round() / 2.0;
-    if length != app.length {
+    if (length - app.length).abs() > 0.26 {
         // The film stays at the same place in the loop.
         app.length = length;
         film.now = share * length;
@@ -454,7 +459,7 @@ fn patch_options(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn link(ui: &mut Ui, text: &str) -> Response {
+pub fn link(ui: &mut Ui, text: &str) -> Response {
     let text = RichText::new(text).size(11.5).color(PRESSED).underline();
     ui.add(Label::new(text).selectable(false).sense(Sense::click()))
 }
@@ -578,8 +583,7 @@ fn music_options(app: &mut App, ui: &mut Ui) {
     let mut tempo = app.music.tempo;
     let dial = DragValue::new(&mut tempo).range(40.0..=240.0).speed(0.05).suffix(" bpm");
     if ui.add(dial.max_decimals(2)).on_hover_text("Drag or type to correct it").changed() {
-        app.music.tempo = tempo;
-        app.set_bars(app.music.bars);
+        app.set_tempo(tempo);
     }
     label(ui, "Volume");
     slider(ui, 60.0, &mut app.music.volume, 0.0..=1.0);

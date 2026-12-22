@@ -469,6 +469,18 @@ pub fn unlocked(p: &Painter, r: Rect, c: Color32) {
     lock(p, r, c, 19.5);
 }
 
+/// Clips on three tracks.
+pub fn tracks(p: &Painter, r: Rect, c: Color32) {
+    let u = r.width() / 24.0;
+    for (y, from, to) in
+        [(4.0, 2.0, 13.0), (10.0, 9.0, 22.0), (16.0, 5.0, 11.0), (16.0, 14.0, 20.0)]
+    {
+        let corner = r.min + eframe::egui::vec2(from, y) * u;
+        let size = eframe::egui::vec2(to - from, 4.5) * u;
+        p.rect_filled(Rect::from_min_size(corner, size), u, c);
+    }
+}
+
 pub fn plus(p: &Painter, r: Rect, c: Color32) {
     let line = Stroke::new(r.width() / 11.0, c);
     p.line_segment([at(r, 12.0, 4.0), at(r, 12.0, 20.0)], line);

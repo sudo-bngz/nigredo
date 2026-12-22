@@ -135,13 +135,31 @@ pub fn show(app: &mut App, ui: &mut Ui, free: Rect) {
 const MERGE: &str = "Merge with the layer under it. Both have to be Normal, at 100 %, \
                      and the upper one without erasing.";
 
+/// A small picture of a layer, if it is ready.
+pub fn thumb(app: &mut App, ctx: &Context, i: usize) -> Option<eframe::egui::TextureId> {
+    let place = app.place();
+    let thumbs = app.panel.thumbs.get_or_insert_with(|| Thumbs::new(ctx.clone()));
+    thumbs.receive(ctx);
+    let found = thumbs.of(&app.drawing, &app.drawing.layers[i], place).map(TextureHandle::id);
+    let live: Vec<&[Placed]> = app.drawing.layers.iter().map(|l| &l.marks[..]).collect();
+    thumbs.tidy(&live);
+    found
+}
+
 /// Whether merging with the layer under it changes nothing to the drawing.
 fn can_merge(d: &Drawing) -> bool {
     let Some(under) = d.active.checked_sub(1) else {
         return false;
     };
     let (low, high) = (&d.layers[under], &d.layers[d.active]);
-    low.is_plain() && high.is_plain() && !high.erases() && low.visible && high.visible
+    low.clips == high.clips
+        && low.lanes.is_empty()
+        && high.lanes.is_empty()
+        && low.is_plain()
+        && high.is_plain()
+        && !high.erases()
+        && low.visible
+        && high.visible
 }
 
 fn rows(app: &mut App, ui: &mut Ui, wish: &mut Option<Wish>) {
@@ -283,10 +301,7 @@ fn grant(app: &mut App, wish: Wish) {
     match wish {
         Wish::Pick(_) => {}
         Wish::Show(i) => d.layers[i].visible ^= true,
-        Wish::Alone(i) => {
-            let alone = d.layers.iter().enumerate().all(|(k, l)| l.visible == (k == i));
-            d.layers.iter_mut().enumerate().for_each(|(k, l)| l.visible = alone || k == i);
-        }
+        Wish::Alone(i) => alone(d, i),
         Wish::Lock(i) => d.layers[i].locked ^= true,
         Wish::Name(i, name) => {
             if !name.trim().is_empty() {
@@ -323,6 +338,12 @@ fn grant(app: &mut App, wish: Wish) {
         }
     }
     app.redraw_layers();
+}
+
+/// Hides all the other layers, or shows them again.
+pub fn alone(d: &mut Drawing, i: usize) {
+    let alone = d.layers.iter().enumerate().all(|(k, l)| l.visible == (k == i));
+    d.layers.iter_mut().enumerate().for_each(|(k, l)| l.visible = alone || k == i);
 }
 
 /// A small button with an icon.
@@ -400,6 +421,8 @@ impl Thumbs {
             let only = Drawing {
                 layers: vec![Layer { blend: Blend::Normal, ..shown }],
                 active: 0,
+                // As it is at rest, whatever the film shows now.
+                plays: false,
                 ..drawing.clone()
             };
             // Twice as fine as the row, for sharp screens.

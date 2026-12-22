@@ -3,8 +3,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::drawing::{Clock, Scene};
-use crate::geometry::{Bounds, Contour, Point};
+use crate::geometry::{Bounds, Contour, Placement, Point};
 use crate::patch::{self, Env, Patch};
+use crate::timeline::Turned;
 
 pub type Colour = [u8; 3];
 
@@ -168,6 +169,20 @@ pub struct Fade {
 }
 
 impl Shape {
+    /// The same elsewhere. `scale` is that of the placement, for its line.
+    pub fn placed(&self, place: &Placement, scale: f32) -> Self {
+        let move_all = |c: &Contour| Contour {
+            points: c.points.iter().map(|&p| place.apply(p)).collect(),
+            ..*c
+        };
+        Self {
+            contours: self.contours.iter().map(move_all).collect(),
+            line: self.line.map(|w| w * scale),
+            fade: self.fade.map(|f| Fade { from: place.apply(f.from), to: place.apply(f.to), ..f }),
+            ..*self
+        }
+    }
+
     pub fn bounds(&self) -> Option<Bounds> {
         let b = Bounds::of(self.contours.iter().flat_map(|c| c.points.iter().copied()))?;
         Some(b.grow(self.margin()))
@@ -187,6 +202,16 @@ impl Mark {
 
     /// The same in the film.
     pub fn expand_at(&self, scene: Scene, index: usize) -> Vec<Shape> {
+        self.expand_turned(scene, index, &[])
+    }
+
+    /// The patch that draws it: the toolbar is only a patch like another.
+    pub fn own_patch(&self) -> Patch {
+        self.patch.as_ref().map_or_else(|| Patch::from_settings(&self.settings), |p| (**p).clone())
+    }
+
+    /// The same with some knobs elsewhere than the patch has them.
+    pub fn expand_turned(&self, scene: Scene, index: usize, turned: &[Turned]) -> Vec<Shape> {
         let s = &self.settings;
         let env = Env {
             ink: s.ink,
@@ -195,6 +220,7 @@ impl Mark {
             centre: self.centre,
             scene,
             mark: index as u64,
+            turned,
         };
         match &self.patch {
             Some(patch) => patch::play(patch, &self.samples, env),
@@ -202,6 +228,23 @@ impl Mark {
             None => patch::play(&Patch::from_settings(s), &self.samples, env),
         }
     }
+
+    /// How long the hand took. A tap still takes a moment.
+    pub fn lasts(&self) -> f32 {
+        match (self.samples.first(), self.samples.last()) {
+            (Some(a), Some(b)) => (b.time - a.time).max(0.12),
+            _ => 0.0,
+        }
+    }
+
+    /// What was drawn in the first seconds.
+    pub fn first(&self, seconds: f32) -> Self {
+        let start = self.samples.first().map_or(0.0, |s| s.time);
+        let samples = self.samples.iter().copied();
+        let samples = samples.take_while(|s| s.time - start <= seconds).collect();
+        Self { samples, ..self.clone() }
+    }
+
     /// Whether it changes as the clock runs.
     pub fn moves(&self) -> bool {
         match &self.patch {

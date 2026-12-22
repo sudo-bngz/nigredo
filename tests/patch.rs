@@ -167,7 +167,7 @@ fn a_growing_gesture_leaves_what_is_drawn_alone() {
 
 #[test]
 fn presets_and_files_survive_the_trip() {
-    let groove = Excerpt { track: Arc::new(Track::groove()), from: 0.0 };
+    let groove = Excerpt { track: Arc::new(Track::groove()), from: 0.0, every: None };
     for Preset { name, make, family, .. } in PRESETS {
         let p = make();
         assert!(!shapes(&p).is_empty(), "{name}");

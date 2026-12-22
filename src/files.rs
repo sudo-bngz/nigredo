@@ -36,7 +36,8 @@ impl PartialEq for Print {
         let track = |p: &Self| p.track.as_ref().map(|(t, from)| (Arc::as_ptr(t), *from));
         let layer = |(a, b): (&Layer, &Layer)| {
             let look = |l: &Layer| (l.visible, l.locked, l.opacity, l.blend);
-            a.name == b.name && look(a) == look(b) && same(&a.marks, &b.marks)
+            let time = a.clips == b.clips && a.lanes == b.lanes;
+            a.name == b.name && look(a) == look(b) && time && same(&a.marks, &b.marks)
         };
         (self.seed, self.paper, self.sheet, self.beat) == (o.seed, o.paper, o.sheet, o.beat)
             && self.patches == o.patches

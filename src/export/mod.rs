@@ -218,7 +218,7 @@ fn moments(drawing: &Drawing) -> Vec<Drawing> {
     }
     let Clock { length, .. } = drawing.clock;
     let at = |i: u8| Clock { now: length * f32::from(i) / 12.0, length };
-    (0..12).map(|i| Drawing { clock: at(i), ..drawing.clone() }).collect()
+    (0..12).map(|i| Drawing { clock: at(i), plays: true, ..drawing.clone() }).collect()
 }
 
 /// How to look at `source` so that it fits the picture.
