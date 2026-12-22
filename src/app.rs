@@ -1,14 +1,17 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, FontId, Key, Modifiers, PointerButton, Popup, Pos2,
-    Rect, Sense, TouchPhase, Ui, ViewportCommand,
+    Rect, Sense, TouchPhase, Ui, ViewportCommand, pos2,
 };
-use nigredo::geometry::pt;
-use nigredo::{Colour, Drawing, Ink, Mark, Sample, Settings, Tool};
+use nigredo::geometry::{Station, pt};
+use nigredo::patch::Kind;
+use nigredo::{Colour, Drawing, Ink, Mark, Patch, Sample, Settings, Shape, Tool};
 
 use crate::ear::Ear;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
+use crate::rack::{Live, Rack};
 use crate::surface::Surface;
 use crate::toolbar::Affect;
 use crate::{tablet, toolbar};
@@ -19,18 +22,19 @@ l w g u a    letters, web, roots, brush, audio
 up down      size
 left right   chaos
 o            style: fill or line
-x            foreground or background colour
+x            foreground or background color
 t            opacity: 100, 50, 15
 m k p        mirror, kaleidoscope, echo
 j q y        displace, glitch, gradient
 c n d        color switcher, sound, blindness
+space        patch: modules and cables
 r            reroll: same gestures, new chance
 e            export: png, jpeg, webp, tiff, gif, svg, pdf
 cmd/ctrl n   clear: new sheet
 tab          hide the toolbar
 h            this help
 
-there is no undo";
+there is no undo, except for cables";
 
 pub struct App {
     pub drawing: Drawing,
@@ -61,6 +65,16 @@ pub struct App {
     habits: Habits,
     /// Takes the whole window while it is open.
     export: Option<ExportScreen>,
+    /// What the rack holds, whether or not it is what draws.
+    pub patch: Arc<Patch>,
+    /// Whether marks are made by the patch rather than by the toolbar.
+    pub playing: bool,
+    pub rack_open: bool,
+    rack: Rack,
+    /// The patch as the toolbar last made it: replaced as long as it is untouched.
+    untouched: Option<Arc<Patch>>,
+    /// The last mark is still wet, and follows the patch.
+    pending: bool,
     pub note: String,
     pub bar: bool,
     pub help: bool,
@@ -89,6 +103,12 @@ impl App {
             last_frame: 0.0,
             habits: Habits::new(out),
             export: None,
+            patch: Arc::default(),
+            playing: false,
+            rack_open: false,
+            rack: Rack::default(),
+            untouched: Some(Arc::default()),
+            pending: false,
             note: String::new(),
             bar: true,
             help: false,
@@ -102,7 +122,6 @@ impl App {
         }
         // Letters and arrows only: digits and brackets move between layouts.
         let hit = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        let s = &mut self.settings;
         for (tool, key) in [
             (Tool::Shape, Key::F),
             (Tool::Speed, Key::V),
@@ -116,9 +135,10 @@ impl App {
             (Tool::Mic, Key::A),
         ] {
             if hit(key) {
-                s.tool = tool;
+                self.choose_tool(tool);
             }
         }
+        let s = &mut self.settings;
         if hit(Key::ArrowUp) {
             s.size = (s.size * 1.15).min(200.0);
         }
@@ -135,7 +155,11 @@ impl App {
             s.opacity = next_tone(s.opacity);
         }
         if hit(Key::M) {
-            s.mirror = s.mirror.next();
+            if self.playing {
+                self.choose_affect(Affect::Mirror);
+            } else {
+                self.settings.mirror = self.settings.mirror.next();
+            }
         }
         if hit(Key::O) {
             self.toggle_line();
@@ -153,7 +177,7 @@ impl App {
             (Affect::Sound, Key::N),
         ] {
             if hit(key) {
-                affect.toggle(&mut self.settings);
+                self.choose_affect(affect);
             }
         }
         if hit(Key::D) {
@@ -164,6 +188,14 @@ impl App {
         }
         if hit(Key::Tab) {
             self.bar = !self.bar;
+        }
+        if hit(Key::Space) || (self.rack_open && hit(Key::Escape)) {
+            self.toggle_rack();
+        }
+        if self.rack_open && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
+            let mut patch = (*self.patch).clone();
+            self.rack.undo(&mut patch);
+            self.repatch(patch);
         }
         // These replace the sheet, so they wait for the hand to lift.
         if self.wet.is_none() {
@@ -176,6 +208,108 @@ impl App {
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
                 self.new_sheet();
             }
+        }
+    }
+
+    /// With the rack open, a tool is one more module. Otherwise it is the tool.
+    pub fn choose_tool(&mut self, tool: Tool) {
+        if self.rack_open {
+            self.add_module(tool.kind());
+        } else {
+            self.playing = false;
+            self.settings.tool = tool;
+        }
+    }
+
+    pub fn choose_affect(&mut self, affect: Affect) {
+        if self.rack_open {
+            self.add_module(affect.kind());
+        } else {
+            self.playing = false;
+            affect.toggle(&mut self.settings);
+        }
+    }
+
+    fn add_module(&mut self, kind: Kind) {
+        let mut patch = (*self.patch).clone();
+        patch.insert(kind);
+        self.repatch(patch);
+    }
+
+    pub fn toggle_rack(&mut self) {
+        if self.wet.is_some() {
+            return;
+        }
+        self.rack_open = !self.rack_open;
+        if !self.rack_open {
+            self.settle();
+            return;
+        }
+        if !self.playing && self.untouched.as_ref() == Some(&self.patch) {
+            self.patch = Arc::new(Patch::from_settings(&self.settings));
+            self.untouched = Some(self.patch.clone());
+        }
+        self.playing = true;
+        self.rack.start(&self.patch);
+    }
+
+    pub fn leave_patch(&mut self) {
+        self.settle();
+        self.rack_open = false;
+        self.playing = false;
+    }
+
+    /// Takes a new state of the patch, and shows it on the wet mark.
+    fn repatch(&mut self, patch: Patch) {
+        if patch == *self.patch {
+            return;
+        }
+        self.patch = Arc::new(patch);
+        if !self.pending {
+            return;
+        }
+        if let Some(last) = self.drawing.marks.last_mut() {
+            last.patch = Some(self.patch.clone());
+        }
+        let shapes = self.last_shapes();
+        if let Some(surface) = &mut self.surface {
+            surface.show_wet(&shapes);
+        }
+    }
+
+    fn last_shapes(&self) -> Vec<Shape> {
+        let marks = &self.drawing.marks;
+        marks.last().map_or_else(Vec::new, |m| m.expand(self.drawing.seed, marks.len() - 1))
+    }
+
+    /// Lets the last mark dry: it no longer follows the patch.
+    fn settle(&mut self) {
+        if std::mem::take(&mut self.pending) {
+            let shapes = self.last_shapes();
+            if let Some(surface) = &mut self.surface {
+                surface.dry(&shapes);
+            }
+        }
+    }
+
+    fn show_rack(&mut self, ui: &mut Ui, canvas: Rect) {
+        let last = self.drawing.marks.last().and_then(|m| m.samples.last());
+        let now = Station {
+            at: last.map_or(pt(300.0, 200.0), |s| s.at),
+            weight: 0.5,
+            time: ui.input(|i| i.time) as f32,
+            sound: self.level(),
+            ..Station::default()
+        };
+        let live = Live { now, seed: self.drawing.seed };
+        let mut patch = (*self.patch).clone();
+        let answer = self.rack.show(ui, canvas, &mut patch, &live, &self.settings);
+        self.repatch(patch);
+        if let Some(note) = answer.note {
+            self.note = note;
+        }
+        if answer.close {
+            self.toggle_rack();
         }
     }
 
@@ -217,7 +351,11 @@ impl App {
 
     /// Opens or closes the audio input to match what is in use.
     fn listen(&mut self, ui: &Ui) {
-        let wanted = self.settings.tool == Tool::Mic || self.settings.sound > 0.0;
+        let wanted = if self.playing {
+            self.patch.uses(Kind::Mic) || self.patch.uses(Kind::Sound)
+        } else {
+            self.settings.tool == Tool::Mic || self.settings.sound > 0.0
+        };
         if matches!(&self.ear, Some(Ok(ear)) if ear.is_lost()) {
             self.ear = Some(Err("the audio input was lost".into()));
         }
@@ -247,6 +385,7 @@ impl App {
 
     pub fn new_sheet(&mut self) {
         // The background is a setting of the table, not of the sheet.
+        self.pending = false;
         self.drawing = Drawing { paper: self.drawing.paper, ..Drawing::default() };
         self.surface = None;
         self.note = String::new();
@@ -297,9 +436,11 @@ impl App {
                 Event::PointerButton {
                     pos, button: PointerButton::Primary, pressed: true, ..
                 } if hovered && self.wet.is_none() && self.canvas.contains(pos) => {
+                    self.settle();
                     let size = self.canvas.size();
                     self.wet = Some(Mark {
                         settings: self.settings,
+                        patch: self.playing.then(|| self.patch.clone()),
                         samples: Vec::new(),
                         centre: pt(size.x / 2.0, size.y / 2.0),
                     });
@@ -334,11 +475,11 @@ impl App {
         {
             // Echoes are the first to go when the machine cannot follow the hand.
             // They come back once the mark is finished.
-            let settings = Settings {
-                echoes: if self.heavy { 0 } else { mark.settings.echoes },
-                ..mark.settings
-            };
-            let preview = Mark { settings, samples: mark.samples.clone(), centre: mark.centre };
+            let mut preview = mark.clone();
+            if self.heavy {
+                preview.settings.echoes = 0;
+                preview.patch = preview.patch.map(|p| Arc::new(p.without(Kind::Echo)));
+            }
             let start = std::time::Instant::now();
             surface.show_wet(&preview.expand(self.drawing.seed, self.drawing.marks.len()));
             self.heavy |= start.elapsed().as_millis() > 30;
@@ -359,11 +500,34 @@ impl App {
     }
 
     fn lift(&mut self) {
-        if let Some(mark) = self.wet.take() {
-            if let Some(surface) = &mut self.surface {
-                surface.dry(&mark.expand(self.drawing.seed, self.drawing.marks.len()));
+        let Some(mark) = self.wet.take() else {
+            return;
+        };
+        self.drawing.marks.push(mark);
+        // With the rack open the mark waits, to follow what is done there.
+        self.pending = self.rack_open;
+        let shapes = self.last_shapes();
+        if let Some(surface) = &mut self.surface {
+            if self.pending {
+                surface.show_wet(&shapes);
+            } else {
+                surface.dry(&shapes);
             }
-            self.drawing.marks.push(mark);
+        }
+    }
+
+    /// Draws everything again, on a sheet of this size.
+    fn redraw(&mut self, ui: &Ui, pixels: [u32; 2], scale: f32) {
+        let d = &self.drawing;
+        let dry = d.marks.len() - usize::from(self.pending);
+        let marks = d.marks.iter().enumerate().take(dry);
+        let shapes: Vec<Shape> = marks.flat_map(|(i, m)| m.expand(d.seed, i)).collect();
+        self.surface = Surface::new(ui.ctx(), pixels, scale, d.paper, &shapes);
+        if self.pending {
+            let shapes = self.last_shapes();
+            if let Some(surface) = &mut self.surface {
+                surface.show_wet(&shapes);
+            }
         }
     }
 
@@ -376,6 +540,7 @@ impl App {
             && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
                 canvas.contains(p)
                     && !(self.bar && bar.contains(p))
+                    && !(self.rack_open && self.rack.area(canvas).expand(4.0).contains(p))
                     && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
             });
         // The sheet holds still while the hand is down.
@@ -387,7 +552,7 @@ impl App {
         if self.wet.is_none()
             && !self.surface.as_ref().is_some_and(|s| s.fits(pixels, scale, self.drawing.paper))
         {
-            self.surface = Surface::new(ui.ctx(), pixels, scale, &self.drawing);
+            self.redraw(ui, pixels, scale);
         }
         self.hand(ui, open);
         if let Some(surface) = &self.surface {
@@ -406,6 +571,9 @@ impl App {
             ui.painter().rect_filled(area.expand(24.0), 4.0, Color32::from_black_alpha(225));
             ui.painter().galley(area.min, galley, Color32::WHITE);
         }
+        if self.rack_open {
+            self.show_rack(ui, canvas);
+        }
         if self.bar {
             self.bar_height = toolbar::show(self, ui, canvas);
         }
@@ -415,7 +583,8 @@ impl App {
                 FontId::proportional(12.0),
                 Color32::WHITE,
             );
-            let corner = canvas.left_bottom() + egui::vec2(18.0, -16.0 - galley.size().y);
+            let floor = if self.rack_open { self.rack.area(canvas).top() } else { canvas.bottom() };
+            let corner = pos2(canvas.left(), floor) + egui::vec2(18.0, -16.0 - galley.size().y);
             let area = Rect::from_min_size(corner, galley.size());
             ui.painter().rect_filled(area.expand(7.0), 4.0, Color32::from_black_alpha(200));
             ui.painter().galley(corner, galley, Color32::WHITE);

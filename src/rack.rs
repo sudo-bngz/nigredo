@@ -1,0 +1,857 @@
+//! The rack: where a patch is built, module by module and cable by cable.
+//!
+//! It slides over the bottom of the sheet, so that one can draw and patch at
+//! the same time.
+
+use std::collections::HashMap;
+
+use eframe::egui::{
+    Align, Align2, Color32, CursorIcon, FontId, Id, Label, Layout, Painter, Popup, Pos2, Rect,
+    Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2,
+    vec2,
+};
+use nigredo::Settings;
+use nigredo::geometry::{Station, pt};
+use nigredo::patch::{self, Group, Input, Kind, Module, PRESETS, Patch, Signal};
+
+use crate::icons::{self, Icon};
+use crate::toolbar::{FAINT, PRESSED, TEXT, item, menu_frame};
+
+const HEAD: f32 = 34.0;
+/// The height of a module.
+const PANEL: f32 = 236.0;
+const RAIL: f32 = 9.0;
+const KNOB: f32 = 50.0;
+const FADER: f32 = 21.0;
+const PORT: f32 = 46.0;
+/// How close to a jack a cable is caught.
+const REACH: f32 = 17.0;
+
+const BACK: Color32 = Color32::from_rgb(44, 44, 47);
+const METAL: Color32 = Color32::from_rgb(226, 226, 223);
+const SCREEN: Color32 = Color32::from_rgb(30, 34, 36);
+
+const GESTURE: Color32 = Color32::from_rgb(222, 170, 48);
+const INK: Color32 = Color32::from_rgb(206, 78, 66);
+/// Controls are many: each source has its own colour of cable.
+const CONTROLS: [Color32; 5] = [
+    Color32::from_rgb(62, 142, 204),
+    Color32::from_rgb(60, 164, 126),
+    Color32::from_rgb(150, 108, 200),
+    Color32::from_rgb(46, 172, 184),
+    Color32::from_rgb(204, 110, 168),
+];
+
+pub fn icon(kind: Kind) -> Icon {
+    match kind {
+        Kind::Hand => icons::hand,
+        Kind::Shape => icons::shape,
+        Kind::Speed => icons::speed,
+        Kind::Ink => icons::ink,
+        Kind::Blot => icons::blot,
+        Kind::Shard => icons::shard,
+        Kind::Type => icons::letters,
+        Kind::Web => icons::web,
+        Kind::Roots => icons::roots,
+        Kind::Bristle => icons::bristle,
+        Kind::Mic => icons::mic,
+        Kind::Mirror => icons::mirror,
+        Kind::Kaleidoscope => icons::kaleidoscope,
+        Kind::Echo => icons::echo,
+        Kind::Displace => icons::displace,
+        Kind::Glitch => icons::glitch,
+        Kind::Gradient => icons::gradient,
+        Kind::Switcher => icons::switcher,
+        Kind::Colour => icons::colour,
+        Kind::Move => icons::shift,
+        Kind::Vca => icons::vca,
+        Kind::Mixer => icons::mixer,
+        Kind::Lfo => icons::curved,
+        Kind::Sequencer => icons::steps,
+        Kind::Chance => icons::die,
+        Kind::Terrain => icons::terrain,
+        Kind::Envelope => icons::envelope,
+        Kind::Sound => icons::sound,
+        Kind::Combine => icons::combine,
+        Kind::Sheet => icons::sheet,
+    }
+}
+
+/// The end of a cable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Jack {
+    Out(u32, u8),
+    In(u32, Input),
+}
+
+/// A cable in the hand: where it is still plugged, and how far it was turned.
+#[derive(Clone, Copy)]
+struct Pull {
+    from: Jack,
+    amount: f32,
+}
+
+/// What the screens and the lights show: the hand as it is now.
+pub struct Live {
+    pub now: Station,
+    pub seed: u64,
+}
+
+#[derive(Default)]
+pub struct Answer {
+    pub close: bool,
+    pub note: Option<String>,
+}
+
+pub struct Rack {
+    pub height: f32,
+    jacks: HashMap<Jack, Pos2>,
+    panels: Vec<(u32, Rect)>,
+    pull: Option<Pull>,
+    /// The module being moved along the rail.
+    moving: Option<u32>,
+    /// The patch at rest, and the ones before it.
+    settled: Patch,
+    history: Vec<Patch>,
+}
+
+impl Default for Rack {
+    fn default() -> Self {
+        Self {
+            height: 332.0,
+            jacks: HashMap::new(),
+            panels: Vec::new(),
+            pull: None,
+            moving: None,
+            settled: Patch::default(),
+            history: Vec::new(),
+        }
+    }
+}
+
+impl Rack {
+    /// Begins with a patch that undoing never goes behind.
+    pub fn start(&mut self, patch: &Patch) {
+        if self.settled != *patch {
+            self.settled = patch.clone();
+            self.history.clear();
+        }
+    }
+
+    pub fn undo(&mut self, patch: &mut Patch) {
+        if let Some(before) = self.history.pop() {
+            *patch = before;
+            self.settled = patch.clone();
+        }
+    }
+
+    pub fn area(&self, canvas: Rect) -> Rect {
+        let height = self.height.min(canvas.height() - 120.0);
+        canvas.with_min_y(canvas.bottom() - height)
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        canvas: Rect,
+        patch: &mut Patch,
+        live: &Live,
+        toolbar: &Settings,
+    ) -> Answer {
+        let area = self.area(canvas);
+        ui.painter().rect_filled(area, 0.0, BACK);
+        // Nothing drawn below may be reached through the rack.
+        ui.interact(area, Id::unique("rack ground"), Sense::click_and_drag());
+        let edge = Rect::from_x_y_ranges(area.x_range(), area.top() - 3.0..=area.top() + 4.0);
+        let edge = ui.interact(edge, Id::unique("rack edge"), Sense::drag());
+        if edge.hovered() || edge.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        }
+        self.height = (self.height - edge.drag_delta().y).clamp(HEAD + 90.0, 2000.0);
+
+        let mut answer = Answer::default();
+        let (head, body) = area.split_top_bottom_at_y(area.top() + HEAD);
+        self.head(ui, head, patch, toolbar, &mut answer);
+        self.jacks.clear();
+        let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt("rack"));
+        child.set_clip_rect(body);
+        ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+            self.rails(ui, patch, live);
+            self.cables(ui, patch, live);
+        });
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.moving = None;
+            if *patch != self.settled {
+                self.history.push(std::mem::replace(&mut self.settled, patch.clone()));
+            }
+        }
+        // The lights blink.
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        answer
+    }
+
+    fn head(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        patch: &mut Patch,
+        toolbar: &Settings,
+        answer: &mut Answer,
+    ) {
+        ui.painter().rect_filled(area, 0.0, Color32::from_rgb(58, 58, 62));
+        let layout = Layout::left_to_right(Align::Center);
+        let place = UiBuilder::new().max_rect(area.shrink2(vec2(12.0, 0.0))).layout(layout);
+        let ui = &mut ui.new_child(place.id_salt("rack head"));
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new("Patch").size(14.0).color(Color32::WHITE));
+        ui.add_space(6.0);
+
+        let add = key(ui, "+ Module");
+        Popup::menu(&add).frame(menu_frame()).show(|ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for (group, title) in [
+                    (Group::Create, "Create"),
+                    (Group::Affect, "Affect"),
+                    (Group::Control, "Control"),
+                ] {
+                    ui.vertical(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(290.0, 24.0), Sense::hover());
+                        let font = FontId::proportional(11.5);
+                        let at = r.left_center() + vec2(12.0, 0.0);
+                        ui.painter().text(at, Align2::LEFT_CENTER, title, font, FAINT);
+                        for kind in Kind::ALL.into_iter().filter(|k| k.spec().group == group) {
+                            let spec = kind.spec();
+                            if item(ui, icon(kind), spec.name, spec.about, None).clicked() {
+                                patch.insert(kind);
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        let presets = key(ui, "Presets");
+        Popup::menu(&presets).frame(menu_frame()).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for preset in PRESETS {
+                if item(ui, icons::cables, preset.name, preset.about, None).clicked() {
+                    *patch = (preset.make)();
+                }
+            }
+        });
+        if key(ui, "From toolbar").on_hover_text("The tool and affects of the toolbar").clicked() {
+            *patch = Patch::from_settings(toolbar);
+        }
+        let undo = ui.add_enabled_ui(!self.history.is_empty(), |ui| key(ui, "Undo")).inner;
+        if undo.on_hover_text("Cmd/Ctrl Z").clicked() {
+            self.undo(patch);
+        }
+        ui.add_space(10.0);
+        if key(ui, "Open…").clicked() {
+            answer.note = open(patch);
+        }
+        if key(ui, "Save…").clicked() {
+            answer.note = save(patch);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if key(ui, "Close").on_hover_text("Space").clicked() {
+                answer.close = true;
+            }
+            let hint = if patch.cables.is_empty() {
+                "Drag from jack to jack to plug a cable."
+            } else {
+                "Your last mark follows the patch."
+            };
+            let hint = RichText::new(hint).size(11.5).color(Color32::from_gray(165));
+            ui.add(Label::new(hint).truncate());
+        });
+    }
+
+    fn rails(&mut self, ui: &mut Ui, patch: &mut Patch, live: &Live) {
+        let left = ui.max_rect().left();
+        let right = ui.max_rect().right();
+        let mut corner = pos2(left + 10.0, ui.cursor().top() + RAIL);
+        let mut places = Vec::new();
+        for m in &patch.modules {
+            let size = vec2(width(ui, m.kind), PANEL);
+            if corner.x + size.x > right - 14.0 && corner.x > left + 10.0 {
+                corner = pos2(left + 10.0, corner.y + PANEL + RAIL * 2.0);
+            }
+            places.push((m.id, Rect::from_min_size(corner, size)));
+            corner.x += size.x + 3.0;
+        }
+        // Room for the cables that hang from the last row.
+        let bottom = corner.y + PANEL + RAIL + 34.0;
+        ui.allocate_rect(
+            Rect::from_min_max(pos2(left, ui.cursor().top()), pos2(right - 12.0, bottom)),
+            Sense::hover(),
+        );
+        // The rails, with their screw holes.
+        let mut tops: Vec<f32> = places.iter().map(|p| p.1.top()).collect();
+        tops.dedup();
+        for top in tops {
+            for y in [top - RAIL / 2.0, top + PANEL + RAIL / 2.0] {
+                let bar = Rect::from_x_y_ranges(left..=right, y - RAIL / 2.0..=y + RAIL / 2.0);
+                ui.painter().rect_filled(bar, 0.0, Color32::from_rgb(120, 120, 124));
+                let holes =
+                    (0..((right - left) / 16.0) as u32).map(|i| left + 8.0 + i as f32 * 16.0);
+                for x in holes {
+                    ui.painter().circle_filled(pos2(x, y), 1.8, Color32::from_rgb(62, 62, 66));
+                }
+            }
+        }
+        self.panels.clone_from(&places);
+        let mut gone = None;
+        for (id, place) in &places {
+            if self.panel(ui, patch, *id, *place, live) {
+                gone = Some(*id);
+            }
+        }
+        if let Some(id) = gone {
+            patch.remove(id);
+        }
+        self.reorder(ui, patch);
+    }
+
+    /// Moves a module along the rail while its title is dragged.
+    fn reorder(&self, ui: &Ui, patch: &mut Patch) {
+        let (Some(id), Some(pointer)) = (self.moving, ui.input(|i| i.pointer.latest_pos())) else {
+            return;
+        };
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        let at = |id: u32| self.panels.iter().position(|p| p.0 == id);
+        let over = self.panels.iter().find(|p| p.1.contains(pointer));
+        let (Some(from), Some(&(other, place))) = (at(id), over) else {
+            return;
+        };
+        let Some(to) = at(other) else { return };
+        // Past the middle only, or modules of unequal widths would dance.
+        let past =
+            if from < to { pointer.x > place.center().x } else { pointer.x < place.center().x };
+        if from != to && past {
+            let module = patch.modules.remove(from);
+            patch.modules.insert(to, module);
+        }
+    }
+
+    /// Draws a module and returns whether it is to be taken out.
+    fn panel(&mut self, ui: &mut Ui, patch: &mut Patch, id: u32, r: Rect, live: &Live) -> bool {
+        let Some(module) = patch.module(id).cloned() else {
+            return false;
+        };
+        let spec = module.kind.spec();
+        let hovered = ui.rect_contains_pointer(r);
+        let lifted = self.moving == Some(id);
+        let plate = if lifted { Color32::WHITE } else { METAL };
+        let edge = Stroke::new(1.0, Color32::from_gray(150));
+        ui.painter().rect(r, 2.0, plate, edge, StrokeKind::Inside);
+        let accent = match spec.group {
+            Group::Control => CONTROLS[0],
+            Group::Create => INK,
+            Group::Affect => Color32::from_rgb(226, 130, 100),
+            Group::Ends => GESTURE,
+        };
+        ui.painter().rect_filled(r.with_max_y(r.top() + 3.0), 0.0, accent);
+
+        let title = r.with_max_y(r.top() + 26.0);
+        let grip = ui.interact(title, ident(id, "title", 0), Sense::click_and_drag());
+        if grip.drag_started() {
+            self.moving = Some(id);
+        }
+        grip.on_hover_text(spec.about);
+        let middle = title.center() + vec2(0.0, 2.0);
+        let ink = if module.off { FAINT } else { TEXT };
+        let font = FontId::proportional(12.5);
+        ui.painter().text(middle, Align2::CENTER_CENTER, spec.name, font, ink);
+        let mut gone = false;
+        if spec.group != Group::Ends {
+            // The light is the switch.
+            let light = pos2(r.left() + 12.0, middle.y);
+            let hit = Rect::from_center_size(light, Vec2::splat(18.0));
+            let power = ui.interact(hit, ident(id, "power", 0), Sense::click());
+            let lit = if module.off { Color32::from_gray(150) } else { accent };
+            ui.painter().circle(light, 4.0, lit, Stroke::new(1.0, Color32::from_gray(90)));
+            if power.on_hover_text("On or off").clicked()
+                && let Some(m) = patch.module_mut(id)
+            {
+                m.off = !m.off;
+            }
+            if hovered && self.pull.is_none() {
+                let cross = pos2(r.right() - 11.0, middle.y);
+                let hit = Rect::from_center_size(cross, Vec2::splat(18.0));
+                let out = ui.interact(hit, ident(id, "remove", 0), Sense::click());
+                let ink = if out.hovered() { INK } else { FAINT };
+                icons::clear(ui.painter(), Rect::from_center_size(cross, Vec2::splat(11.0)), ink);
+                gone = out.on_hover_text("Take out").clicked();
+            }
+        }
+
+        let screen = Rect::from_min_max(
+            pos2(r.left() + 8.0, r.top() + 29.0),
+            pos2(r.right() - 8.0, r.top() + 71.0),
+        );
+        display(ui.painter(), patch, &module, screen, live);
+
+        for (i, switch) in spec.switches.iter().enumerate() {
+            let y = r.top() + 85.0 + i as f32 * 19.0;
+            let place = Rect::from_center_size(pos2(r.center().x, y), vec2(74.0, 16.0));
+            let hit = ui.interact(place, ident(id, "switch", i), Sense::click());
+            let now = usize::from(module.switches[i]);
+            let fill = if hit.hovered() { Color32::WHITE } else { Color32::from_gray(244) };
+            ui.painter().rect(place, 8.0, fill, edge, StrokeKind::Inside);
+            let font = FontId::proportional(11.0);
+            let text = switch.options[now];
+            ui.painter().text(place.center(), Align2::CENTER_CENTER, text, font, TEXT);
+            let all = switch.options.join(", ");
+            if hit.on_hover_text(all).clicked()
+                && let Some(m) = patch.module_mut(id)
+            {
+                m.switches[i] = ((now + 1) % switch.options.len()) as u8;
+            }
+        }
+
+        let row: f32 = spec.knobs.iter().enumerate().map(|(i, _)| cell(module.kind, i)).sum();
+        let mut x = r.center().x - row / 2.0;
+        for i in 0..spec.knobs.len() {
+            let wide = cell(module.kind, i);
+            let place = Rect::from_min_size(pos2(x, r.top() + 118.0), vec2(wide, 74.0));
+            if wide == FADER {
+                fader(ui, patch, id, i, place);
+            } else {
+                self.knob(ui, patch, id, i, place, live);
+            }
+            x += wide;
+        }
+
+        // What comes in on the left, what goes out on the right.
+        let y = r.bottom() - 17.0;
+        for (i, port) in spec.inputs.iter().enumerate() {
+            let at = pos2(r.left() + PORT * (i as f32 + 0.5) + 2.0, y);
+            self.port(ui, patch, Jack::In(id, Input::Port(i as u8)), port.name, at);
+        }
+        let outs = spec.outputs.len();
+        for (i, port) in spec.outputs.iter().enumerate() {
+            let at = pos2(r.right() - PORT * ((outs - i) as f32 - 0.5) - 2.0, y);
+            self.port(ui, patch, Jack::Out(id, i as u8), port.name, at);
+            if port.signal == Signal::Control {
+                let value = read(patch, (id, i as u8), &[live.now], 0.0, live.seed)[0];
+                let glow = accent.gamma_multiply(0.15 + 0.85 * value.abs().min(1.0));
+                ui.painter().circle_filled(at + vec2(14.0, -13.0), 2.6, glow);
+            }
+        }
+        gone
+    }
+
+    fn port(&mut self, ui: &mut Ui, patch: &mut Patch, jack: Jack, name: &str, at: Pos2) {
+        let font = FontId::proportional(10.5);
+        ui.painter().text(at - vec2(0.0, 17.0), Align2::CENTER_CENTER, name, font, TEXT);
+        self.jack(ui, patch, jack, at, 8.0);
+    }
+
+    fn jack(&mut self, ui: &mut Ui, patch: &mut Patch, jack: Jack, at: Pos2, size: f32) {
+        self.jacks.insert(jack, at);
+        let colour = colour_of(patch, jack);
+        let hit = Rect::from_center_size(at, Vec2::splat(size * 2.0 + 6.0));
+        let hit = ui.interact(hit, Id::unique(("jack", jack)), Sense::click_and_drag());
+        let wanted =
+            self.pull.is_some_and(|p| ends(p.from, jack).is_some_and(|(f, t)| patch.accepts(f, t)));
+        let painter = ui.painter();
+        if wanted {
+            painter.circle_filled(at, size + 5.0, colour.gamma_multiply(0.45));
+        }
+        painter.circle(at, size, Color32::from_gray(200), Stroke::new(2.0, colour));
+        painter.circle_filled(at, size * 0.52, Color32::from_gray(28));
+        if hit.hovered() && self.pull.is_none() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        }
+        if hit.drag_started() {
+            // A plugged input gives its cable back, still held at its other end.
+            let taken = match jack {
+                Jack::In(id, input) => patch.unplug((id, input)),
+                Jack::Out(..) => None,
+            };
+            self.pull = Some(match taken {
+                Some(c) => Pull { from: Jack::Out(c.from.0, c.from.1), amount: c.amount },
+                None => Pull { from: jack, amount: 0.2 },
+            });
+        }
+        if hit.double_clicked()
+            && let Jack::In(id, input) = jack
+        {
+            patch.unplug((id, input));
+        }
+    }
+
+    fn knob(&mut self, ui: &mut Ui, patch: &mut Patch, id: u32, i: usize, r: Rect, live: &Live) {
+        let Some(module) = patch.module(id) else {
+            return;
+        };
+        let knob = &module.kind.spec().knobs[i];
+        let position = module.knobs[i];
+        let input = (id, Input::Knob(i as u8));
+        let cable = patch.cable_to(input).copied();
+        let font = FontId::proportional(10.5);
+        let top = pos2(r.center().x, r.top() + 5.0);
+        ui.painter().text(top, Align2::CENTER_CENTER, knob.name, font, TEXT);
+
+        let centre = pos2(r.center().x, r.top() + 29.0);
+        let hit = Rect::from_center_size(centre, Vec2::splat(36.0));
+        let hit = ui.interact(hit, ident(id, "knob", i), Sense::click_and_drag());
+        if let Some(c) = cable {
+            // How far the cable can turn it, and where it is right now.
+            let tint = colour_of(patch, Jack::Out(c.from.0, c.from.1));
+            let span = [position - c.amount, position + c.amount].map(|v| v.clamp(0.0, 1.0));
+            arc(ui.painter(), centre, 16.0, span[0], span[1], Stroke::new(2.5, tint));
+            let now = read(patch, c.from, &[live.now], 0.0, live.seed)[0];
+            let now = (position + now * c.amount).clamp(0.0, 1.0);
+            ui.painter().circle_filled(centre + needle(now) * 16.0, 2.6, tint);
+        }
+        let face = if hit.dragged() { Color32::from_gray(20) } else { Color32::from_gray(48) };
+        ui.painter().circle(centre, 12.0, face, Stroke::new(1.0, Color32::from_gray(110)));
+        let mark = [centre + needle(position) * 4.0, centre + needle(position) * 11.0];
+        ui.painter().line_segment(mark, Stroke::new(2.0, Color32::WHITE));
+
+        let value = reading(knob.value(position));
+        if hit.dragged() || hit.hovered() {
+            // In place of the name, where the eye already is.
+            let plate = Rect::from_center_size(top, vec2(r.width() - 2.0, 13.0));
+            ui.painter().rect_filled(plate, 3.0, SCREEN);
+            let font = FontId::proportional(10.5);
+            ui.painter().text(top, Align2::CENTER_CENTER, value, font, Color32::WHITE);
+        }
+        let turned = turn(ui, &hit, position, knob.position(knob.rest));
+
+        if knob.jack {
+            let shift = if cable.is_some() { 10.0 } else { 0.0 };
+            let at = pos2(centre.x - shift, r.bottom() - 8.0);
+            self.jack(ui, patch, Jack::In(id, input.1), at, 6.0);
+        }
+        if let Some(c) = cable {
+            let at = pos2(centre.x + 11.0, r.bottom() - 8.0);
+            let hit = Rect::from_center_size(at, Vec2::splat(18.0));
+            let hit = ui.interact(hit, ident(id, "amount", i), Sense::click_and_drag());
+            let share = (c.amount + 1.0) / 2.0;
+            ui.painter().circle(at, 6.5, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(90)));
+            let mark = [at, at + needle(share) * 6.0];
+            ui.painter().line_segment(mark, Stroke::new(1.6, TEXT));
+            let turned = turn(ui, &hit, share, 0.5) * 2.0 - 1.0;
+            hit.on_hover_text(format!("Amount {:.0} %", c.amount * 100.0));
+            if let Some(c) = patch.cables.iter_mut().find(|c| c.to == input) {
+                c.amount = turned.clamp(-1.0, 1.0);
+            }
+        }
+        if let Some(m) = patch.module_mut(id) {
+            m.knobs[i] = turned;
+        }
+    }
+
+    fn cables(&mut self, ui: &Ui, patch: &mut Patch, live: &Live) {
+        let painter = ui.painter();
+        for c in &patch.cables {
+            let ends = (
+                self.jacks.get(&Jack::Out(c.from.0, c.from.1)),
+                self.jacks.get(&Jack::In(c.to.0, c.to.1)),
+            );
+            if let (Some(&a), Some(&b)) = ends {
+                let tint = colour_of(patch, Jack::Out(c.from.0, c.from.1));
+                // A cable lights up with what runs through it.
+                let glow = match patch.signal_from(c.from) {
+                    Some(Signal::Control) => {
+                        read(patch, c.from, &[live.now], 0.0, live.seed)[0].abs().min(1.0)
+                    }
+                    _ => 0.0,
+                };
+                draw_cable(painter, a, b, tint, glow);
+            }
+        }
+        let Some(pull) = self.pull else {
+            return;
+        };
+        let Some((&held, pointer)) =
+            self.jacks.get(&pull.from).zip(ui.input(|i| i.pointer.latest_pos()))
+        else {
+            self.pull = None;
+            return;
+        };
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        let target = self.target(patch, pull.from, pointer);
+        let end = target.and_then(|j| self.jacks.get(&j)).copied().unwrap_or(pointer);
+        draw_cable(painter, held, end, colour_of(patch, pull.from), 0.0);
+        if ui.input(|i| i.pointer.any_released()) {
+            if let Some((from, to)) = target.and_then(|j| ends(pull.from, j)) {
+                patch.connect(from, to, pull.amount);
+            }
+            self.pull = None;
+        }
+    }
+
+    /// Where a cable would go if it were dropped here: the nearest jack, or the
+    /// first that takes it on the module below.
+    fn target(&self, patch: &Patch, from: Jack, at: Pos2) -> Option<Jack> {
+        let takes = |j: &Jack| ends(from, *j).is_some_and(|(f, t)| patch.accepts(f, t));
+        let near = self
+            .jacks
+            .iter()
+            .filter(|(j, _)| takes(j))
+            .map(|(j, p)| (*j, p.distance(at)))
+            .filter(|(_, d)| *d < REACH)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((jack, _)) = near {
+            return Some(jack);
+        }
+        let id = self.panels.iter().find(|p| p.1.contains(at))?.0;
+        let spec = patch.module(id)?.kind.spec();
+        let ports = (0..spec.inputs.len()).map(|i| Jack::In(id, Input::Port(i as u8)));
+        let outs = (0..spec.outputs.len()).map(|i| Jack::Out(id, i as u8));
+        // A knob is never guessed: which one to turn is the whole point.
+        ports.chain(outs).find(takes)
+    }
+}
+
+/// The output and the input of a cable between two jacks, in either order.
+fn ends(a: Jack, b: Jack) -> Option<((u32, u8), (u32, Input))> {
+    match (a, b) {
+        (Jack::Out(f, o), Jack::In(t, i)) | (Jack::In(t, i), Jack::Out(f, o)) => {
+            Some(((f, o), (t, i)))
+        }
+        _ => None,
+    }
+}
+
+fn ident(id: u32, part: &str, i: usize) -> Id {
+    Id::unique(("module", id, part, i))
+}
+
+fn cell(kind: Kind, i: usize) -> f32 {
+    if kind == Kind::Sequencer && i < 8 { FADER } else { KNOB }
+}
+
+fn width(ui: &Ui, kind: Kind) -> f32 {
+    let spec = kind.spec();
+    let knobs: f32 = (0..spec.knobs.len()).map(|i| cell(kind, i)).sum();
+    let ports = (spec.inputs.len() + spec.outputs.len()) as f32 * PORT;
+    let font = FontId::proportional(12.5);
+    let title = ui.painter().layout_no_wrap(spec.name.into(), font, TEXT).size().x + 44.0;
+    (knobs + 10.0).max(ports + 4.0).max(title).max(92.0)
+}
+
+fn colour_of(patch: &Patch, jack: Jack) -> Color32 {
+    let signal = match jack {
+        Jack::Out(id, out) => patch.signal_from((id, out)),
+        Jack::In(id, input) => patch.signal_to((id, input)),
+    };
+    match (signal, jack) {
+        (Some(Signal::Gesture), _) => GESTURE,
+        (Some(Signal::Ink), _) => INK,
+        // By its place among the sources, so that neighbours differ.
+        (Some(Signal::Control), Jack::Out(id, out)) => {
+            let sources = patch.modules.iter().filter(|m| m.kind.spec().group == Group::Control);
+            let place = sources.map(|m| m.id).position(|other| other == id);
+            CONTROLS[(place.map_or(3, |p| p) + usize::from(out)) % CONTROLS.len()]
+        }
+        _ => CONTROLS[0],
+    }
+}
+
+fn read(patch: &Patch, from: (u32, u8), at: &[Station], start: f32, seed: u64) -> Vec<f32> {
+    patch::read_control(patch, from, at, start, seed)
+}
+
+/// Turns a knob with the pointer: up and down, slower with shift, and back to
+/// its place with a double click.
+fn turn(ui: &Ui, hit: &Response, position: f32, rest: f32) -> f32 {
+    if hit.double_clicked() {
+        return rest;
+    }
+    if hit.hovered() || hit.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    let fine = ui.input(|i| i.modifiers.shift);
+    let step = (hit.drag_delta().x - hit.drag_delta().y) * if fine { 0.001 } else { 0.006 };
+    (position + step).clamp(0.0, 1.0)
+}
+
+fn fader(ui: &mut Ui, patch: &mut Patch, id: u32, i: usize, r: Rect) {
+    let hit = ui.interact(r, ident(id, "fader", i), Sense::click_and_drag());
+    let slot = Rect::from_x_y_ranges(r.x_range(), r.top() + 14.0..=r.bottom() - 4.0);
+    let Some(m) = patch.module_mut(id) else {
+        return;
+    };
+    // The pointer sets it, so that a sweep across draws the whole row.
+    let pointer = ui.input(|i| i.pointer.primary_down().then(|| i.pointer.latest_pos()).flatten());
+    let origin = ui.input(|i| i.pointer.press_origin());
+    let row = r.expand2(vec2(FADER * 8.0, 0.0));
+    if let (Some(p), Some(o)) = (pointer, origin)
+        && r.x_range().contains(p.x)
+        && row.contains(o)
+        && ui.ctx().dragged_id().is_some_and(|d| (0..8).any(|k| d == ident(id, "fader", k)))
+    {
+        m.knobs[i] = ((slot.bottom() - p.y) / slot.height()).clamp(0.0, 1.0);
+    }
+    if hit.double_clicked() {
+        m.knobs[i] = 0.5;
+    }
+    let font = FontId::proportional(10.5);
+    let name = m.kind.spec().knobs[i].name;
+    ui.painter().text(pos2(r.center().x, r.top() + 5.0), Align2::CENTER_CENTER, name, font, TEXT);
+    let bar = slot.shrink2(vec2(4.0, 0.0));
+    ui.painter().rect_filled(bar, 2.0, SCREEN);
+    let y = slot.bottom() - slot.height() * m.knobs[i];
+    let middle = slot.center().y;
+    let level = Rect::from_x_y_ranges(bar.x_range(), y.min(middle)..=y.max(middle));
+    ui.painter().rect_filled(level, 1.0, CONTROLS[0]);
+    ui.painter().hline(bar.x_range(), y, Stroke::new(2.0, Color32::WHITE));
+}
+
+/// The direction of a knob at a position from 0 to 1, over three quarters.
+fn needle(position: f32) -> Vec2 {
+    let angle = (0.375 + 0.75 * position) * std::f32::consts::TAU;
+    vec2(angle.cos(), angle.sin())
+}
+
+fn arc(p: &Painter, centre: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) {
+    let (from, to) = (from.min(to), from.max(to));
+    let points =
+        (0..=20).map(|i| centre + needle(from + (to - from) * i as f32 / 20.0) * radius).collect();
+    p.add(Shape::line(points, stroke));
+}
+
+fn reading(value: f32) -> String {
+    match value.abs() {
+        v if v >= 100.0 || value.fract() == 0.0 => format!("{value:.0}"),
+        v if v >= 10.0 => format!("{value:.1}"),
+        _ => format!("{value:.2}"),
+    }
+}
+
+fn draw_cable(p: &Painter, a: Pos2, b: Pos2, tint: Color32, glow: f32) {
+    // It hangs, more when it is long, but never out of sight.
+    let sag = (20.0 + a.distance(b) * 0.2).min(56.0);
+    let at = |t: f32| {
+        let straight = a + (b - a) * t;
+        straight + vec2(0.0, sag * 4.0 * t * (1.0 - t))
+    };
+    let points: Vec<Pos2> = (0..=28).map(|i| at(i as f32 / 28.0)).collect();
+    p.add(Shape::line(points.clone(), Stroke::new(6.0, Color32::from_black_alpha(70))));
+    p.add(Shape::line(points.clone(), Stroke::new(4.0, tint.gamma_multiply(0.9))));
+    if glow > 0.02 {
+        let light = Color32::from_white_alpha((glow * 190.0) as u8);
+        p.add(Shape::line(points, Stroke::new(1.4, light)));
+    }
+    for end in [a, b] {
+        p.circle(end, 5.0, tint, Stroke::new(1.0, Color32::from_black_alpha(110)));
+        p.circle_filled(end, 1.8, Color32::from_white_alpha(170));
+    }
+}
+
+/// The small screen of a module: its signal, or its emblem.
+fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
+    let spec = m.kind.spec();
+    if spec.group != Group::Control {
+        let ink = if m.off { FAINT.gamma_multiply(0.5) } else { TEXT };
+        let place = Rect::from_center_size(r.center(), Vec2::splat(32.0));
+        icon(m.kind)(p, place, ink);
+        return;
+    }
+    p.rect_filled(r, 3.0, SCREEN);
+    if m.off {
+        return;
+    }
+    let from = (m.id, 0);
+    let tint = colour_of(patch, Jack::Out(m.id, 0));
+    match m.kind {
+        Kind::Terrain => {
+            // A map of the sheet around the hand.
+            let (across, down) = (30, 10);
+            let step = vec2(r.width() / across as f32, r.height() / down as f32);
+            let stations: Vec<Station> = (0..across * down)
+                .map(|i| {
+                    let x = (i % across) as f32 / across as f32 * 1000.0;
+                    let y = (i / across) as f32 / down as f32 * 400.0;
+                    Station { at: pt(x, y), ..live.now }
+                })
+                .collect();
+            for (i, v) in read(patch, from, &stations, 0.0, live.seed).into_iter().enumerate() {
+                let corner = r.min + vec2((i % across) as f32, (i / across) as f32) * step;
+                let cell = Rect::from_min_size(corner, step);
+                p.rect_filled(cell, 0.0, tint.gamma_multiply((v * 0.5 + 0.5) * 0.95));
+            }
+        }
+        Kind::Sound => {
+            let level = Rect::from_min_max(
+                pos2(r.left() + 5.0, r.center().y - 5.0),
+                pos2(r.left() + 5.0 + (r.width() - 10.0) * live.now.sound, r.center().y + 5.0),
+            );
+            p.rect_filled(level, 2.0, tint);
+        }
+        _ => {
+            // Two seconds of it: the last ones, or the first of a stroke.
+            let runs = spec.switches.iter().zip(&m.switches);
+            let clock = runs.filter(|(s, _)| s.options[0] == "Time").map(|(_, v)| *v).next();
+            let begin =
+                if clock == Some(0) || m.kind == Kind::Combine { live.now.time - 2.0 } else { 0.0 };
+            let count = (r.width() / 1.5) as usize;
+            // An envelope is shown whole, whatever its length.
+            let span = if m.kind == Kind::Envelope {
+                spec.knobs.iter().zip(&m.knobs).map(|(k, p)| k.value(*p)).sum()
+            } else {
+                2.0
+            };
+            let stations: Vec<Station> = (0..count)
+                .map(|i| {
+                    let t = span * i as f32 / (count - 1) as f32;
+                    Station { time: begin + t, along: t * 400.0, ..live.now }
+                })
+                .collect();
+            let points = read(patch, from, &stations, 0.0, live.seed)
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let x = r.left() + 3.0 + (r.width() - 6.0) * i as f32 / (count - 1) as f32;
+                    pos2(x, r.center().y - v.clamp(-1.0, 1.0) * (r.height() / 2.0 - 5.0))
+                })
+                .collect();
+            let rest = Stroke::new(1.0, Color32::from_white_alpha(28));
+            p.hline(r.x_range(), r.center().y, rest);
+            p.add(Shape::line(points, Stroke::new(1.6, tint)));
+        }
+    }
+}
+
+/// A button on the dark head of the rack.
+fn key(ui: &mut Ui, text: &str) -> Response {
+    let font = FontId::proportional(12.0);
+    let ink = if ui.is_enabled() { Color32::from_gray(235) } else { Color32::from_gray(125) };
+    let text = ui.painter().layout_no_wrap(text.into(), font, ink);
+    let size = text.size() + vec2(18.0, 0.0);
+    let (r, hit) = ui.allocate_exact_size(vec2(size.x, 22.0), Sense::click());
+    let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&hit));
+    let fill = if hit.hovered() || open { PRESSED } else { Color32::from_rgb(78, 78, 83) };
+    ui.painter().rect_filled(r, 4.0, fill);
+    ui.painter().galley(r.center() - text.size() / 2.0, text, ink);
+    hit
+}
+
+fn files() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter("Nigredo patch", &["patch"])
+}
+
+fn open(patch: &mut Patch) -> Option<String> {
+    let path = files().pick_file()?;
+    let read = std::fs::read_to_string(&path).map_err(|e| e.to_string());
+    Some(match read.and_then(|text| Patch::from_file(&text)) {
+        Ok(read) => {
+            *patch = read;
+            format!("opened {}", path.display())
+        }
+        Err(why) => format!("cannot open {}: {why}", path.display()),
+    })
+}
+
+fn save(patch: &Patch) -> Option<String> {
+    let path = files().set_file_name("nigredo.patch").save_file()?;
+    Some(match std::fs::write(&path, patch.to_file()) {
+        Ok(()) => format!("saved {}", path.display()),
+        Err(why) => format!("cannot save {}: {why}", path.display()),
+    })
+}
