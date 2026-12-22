@@ -9,11 +9,12 @@
 mod play;
 mod presets;
 mod spec;
+mod toolbar;
 
 use serde::{Deserialize, Serialize};
 
 pub use play::{Env, play, read_control};
-pub use presets::{PRESETS, Preset};
+pub use presets::{Family, PRESETS, Preset};
 pub use spec::{Curve, Group, Knob, Port, Signal, Spec, Switch};
 
 /// Every module there is. The names are those of the files, so they stay.

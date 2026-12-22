@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use nigredo::geometry::pt;
-use nigredo::patch::{Cable, Group, Input, Kind, PRESETS, Preset, Signal};
-use nigredo::{Ink, Mark, Mirror, Patch, Sample, Settings, Shape, Tool};
+use nigredo::patch::{Cable, Family, Group, Input, Kind, PRESETS, Preset};
+use nigredo::track::{Excerpt, Track};
+use nigredo::{Clock, Ink, Mark, Mirror, Patch, Sample, Scene, Settings, Shape, Tool};
 
 fn mark(patch: Patch) -> Mark {
     let samples = (0..120)
@@ -166,12 +167,30 @@ fn a_growing_gesture_leaves_what_is_drawn_alone() {
 
 #[test]
 fn presets_and_files_survive_the_trip() {
-    for Preset { name, make, .. } in PRESETS {
+    let groove = Excerpt { track: Arc::new(Track::groove()), from: 0.0 };
+    for Preset { name, make, family, .. } in PRESETS {
         let p = make();
         assert!(!shapes(&p).is_empty(), "{name}");
-        assert!(p.cables.iter().any(|c| p.signal_from(c.from) == Some(Signal::Control)), "{name}");
         assert_eq!(Patch::from_file(&p.to_file()).unwrap(), p, "{name}");
+        assert_eq!(p.uses(Kind::Track), *family == Family::Music, "{name}");
+        if !matches!(family, Family::Motion | Family::Music) {
+            continue;
+        }
+        let mark = mark(p);
+        let at = |now| {
+            let clock = Clock { now, length: 8.0 };
+            mark.expand_at(Scene { seed: 3, clock, excerpt: Some(&groove) }, 0)
+        };
+        assert_ne!(at(0.02), at(0.4), "{name} does not move");
+        if *family == Family::Motion {
+            // The end of the loop is its beginning, but for a breath.
+            assert_eq!(at(0.0).len(), at(7.9999).len(), "{name} jumps");
+        }
     }
+    let mut names: Vec<_> = PRESETS.iter().map(|p| p.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), PRESETS.len());
 }
 
 #[test]
