@@ -8,7 +8,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use nigredo::export::LONGEST_SIDE;
-use nigredo::patch::{Group, Kind};
+use nigredo::patch::Kind;
 use nigredo::track::Track;
 use nigredo::{Ink, Mirror, Settings, Tool};
 
@@ -17,6 +17,7 @@ use crate::icons::{self, Icon};
 use crate::music::{Music, OUTLINE};
 use crate::sheet::{SHEETS, Sheet};
 
+const COMMAND: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 const ROW: f32 = 58.0;
 const STRIP: f32 = 26.0;
 
@@ -317,8 +318,7 @@ fn buttons(app: &mut App, ui: &mut Ui) {
 
 fn files(app: &mut App, ui: &mut Ui) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    let command = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
-    let key = |k: &str| format!("{command} {k}");
+    let key = |k: &str| format!("{COMMAND} {k}");
     if item(ui, icons::file, "New", &key("N"), None).clicked() {
         app.clear(ui.ctx());
     }
@@ -434,9 +434,18 @@ fn film_options(app: &mut App, ui: &mut Ui) {
 
 fn patch_options(app: &mut App, ui: &mut Ui) {
     title(ui, "Patch");
-    let tools = app.patch.modules.iter().filter(|m| m.kind.spec().group == Group::Create);
-    let names: Vec<&str> = tools.filter(|m| !m.off).map(|m| m.kind.spec().name).collect();
-    label(ui, &names.join(" + "));
+    let names = app.bench.names();
+    let text = format!("{} \u{23f7}", names[app.bench.at()]);
+    let chosen = link(ui, &text).on_hover_text("Draw with another patch of the rack");
+    Popup::menu(&chosen).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, name) in names.iter().enumerate() {
+            let key = if i < 9 { format!("{COMMAND} {}", i + 1) } else { String::new() };
+            if item(ui, icons::cables, name, &key, Some(i == app.bench.at())).clicked() {
+                app.choose_patch(i);
+            }
+        }
+    });
     if !app.rack_open && link(ui, "Edit").clicked() {
         app.toggle_rack();
     }

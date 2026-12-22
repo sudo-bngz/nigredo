@@ -58,15 +58,28 @@ pub struct Cue {
 pub struct Hand {
     pub settings: Settings,
     pub colour: Colour,
-    pub patch: Arc<Patch>,
+    /// The patches of the rack. There is always at least one.
+    pub patches: Vec<Stand>,
+    /// Which of them is in the hand.
+    pub at: usize,
     /// Whether the patch draws, rather than the toolbar.
     pub playing: bool,
+}
+
+/// A patch in the rack.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stand {
+    /// What its marks know it by.
+    pub id: u32,
+    /// `None` when it goes by what it does.
+    pub name: Option<String>,
+    pub patch: Arc<Patch>,
 }
 
 impl Default for Hand {
     fn default() -> Self {
         let settings = Settings::default();
-        Self { settings, colour: [0; 3], patch: Arc::default(), playing: false }
+        Self { settings, colour: [0; 3], patches: vec![Stand::default()], at: 0, playing: false }
     }
 }
 
@@ -124,6 +137,9 @@ struct FileLayer {
 #[derive(Serialize, Deserialize)]
 struct FileMark {
     id: usize,
+    /// The patch of the rack that made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    maker: Option<u32>,
     settings: Settings,
     /// Its place among the patches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,10 +166,23 @@ struct FileCue {
 struct FileHand {
     settings: Settings,
     colour: Colour,
+    /// The one in the hand: all that the first versions knew.
     #[serde(default)]
     patch: Option<usize>,
     #[serde(default)]
+    rack: Vec<FileStand>,
+    #[serde(default)]
+    at: usize,
+    #[serde(default)]
     playing: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileStand {
+    id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    patch: usize,
 }
 
 /// Gives each patch a place in the file, once.
@@ -191,7 +220,11 @@ impl Project {
         let hand = FileHand {
             settings: self.hand.settings,
             colour: self.hand.colour,
-            patch: Some(shelf.place(&self.hand.patch)),
+            patch: self.hand.patches.get(self.hand.at).map(|s| shelf.place(&s.patch)),
+            rack: (self.hand.patches.iter())
+                .map(|s| FileStand { id: s.id, name: s.name.clone(), patch: shelf.place(&s.patch) })
+                .collect(),
+            at: self.hand.at,
             playing: self.hand.playing,
         };
         let music = self.cue.as_ref().map(|c| FileCue {
@@ -275,11 +308,23 @@ impl Project {
                 bars: m.bars.min(512),
             }
         });
-        let hand = file.hand.map_or_else(Hand::default, |h| Hand {
-            settings: repaired(h.settings),
-            colour: h.colour,
-            patch: patch(h.patch).unwrap_or_default(),
-            playing: h.playing,
+        let hand = file.hand.map_or_else(Hand::default, |h| {
+            let mut ids = std::collections::HashSet::new();
+            let stands = h.rack.into_iter().filter(|s| ids.insert(s.id)).filter_map(|s| {
+                Some(Stand { id: s.id, name: s.name, patch: patch(Some(s.patch))? })
+            });
+            let mut patches: Vec<Stand> = stands.collect();
+            if patches.is_empty() {
+                let patch = patch(h.patch).unwrap_or_default();
+                patches.push(Stand { patch, ..Stand::default() });
+            }
+            Hand {
+                settings: repaired(h.settings),
+                colour: h.colour,
+                at: h.at.min(patches.len() - 1),
+                patches,
+                playing: h.playing,
+            }
         });
         let drawing = Drawing {
             seed: file.seed,
@@ -358,6 +403,7 @@ fn write_mark(p: &Placed, shelf: &mut Shelf) -> FileMark {
     let m = &p.mark;
     FileMark {
         id: p.id,
+        maker: p.maker,
         settings: m.settings,
         patch: m.patch.as_ref().map(|p| shelf.place(p)),
         centre: [m.centre.x, m.centre.y],
@@ -386,7 +432,7 @@ fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) 
         centre: Point { x, y },
     };
     // Leaves room for the marks to come.
-    Placed { id: m.id.min(usize::MAX / 2), mark: Arc::new(mark) }
+    Placed { id: m.id.min(usize::MAX / 2), maker: m.maker, mark: Arc::new(mark) }
 }
 
 /// Bounds a value that comes from outside, or takes another when it is none.

@@ -67,6 +67,8 @@ strip below shows the options of whatever is active.
 | `x` | foreground or background color |
 | `t` | opacity: 100, 50 or 15 % |
 | `space` | patch: modules and cables |
+| `cmd`/`ctrl` `1` to `9` | draw with this patch |
+| `alt` click | pick a mark and its patch |
 | `enter` | play and pause |
 | `z` | guides: center, thirds, the zones that Instagram covers |
 | `r` | reroll: the same gestures, with new chance |
@@ -131,9 +133,14 @@ makes them swell along the line.
   modules, already plugged. A second tool brings a mixer.
 - `cmd`/`ctrl` `z` undoes the patch, while the rack is open.
 
-Your last mark stays wet while the rack is open: it follows every knob and cable
-until you draw another one, or close the rack. The patch goes on drawing when the
-rack is closed, until you choose a tool in the toolbar.
+The rack holds several patches, as tabs, each with its own undo. `+` adds a copy, the
+toolbar or a preset, and `cmd`/`ctrl` `1` to `9` choose one, even with the rack closed.
+
+![Two patches on one drawing](docs/patches.png)
+
+Marks remember the patch that made them. **Knobs change** one mark, the last one, or
+all the marks of the patch. `alt` and a click on the sheet picks an older mark, and
+brings its patch back.
 
 | Control | |
 | --- | --- |
