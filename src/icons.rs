@@ -407,3 +407,95 @@ pub fn guides(p: &Painter, r: Rect, c: Color32) {
     p.line_segment([at(r, 12.0, 8.0), at(r, 12.0, 16.0)], line);
     p.line_segment([at(r, 8.0, 12.0), at(r, 16.0, 12.0)], line);
 }
+
+/// Two sheets, one over the other.
+pub fn layers(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 16.0, c);
+    let sheet = |y: f32| {
+        [(12.0, y), (21.0, y + 5.0), (12.0, y + 10.0), (3.0, y + 5.0)].map(|(x, y)| at(r, x, y))
+    };
+    p.add(Shape::convex_polygon(sheet(3.0).to_vec(), c, Stroke::NONE));
+    for y in [7.5, 12.0] {
+        let [_, right, low, left] = sheet(y - 1.0);
+        p.line(vec![left, low, right], line);
+    }
+}
+
+pub fn eye(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 14.0, c);
+    let lid = |sign: f32| {
+        (0..=12)
+            .map(|i| {
+                let t = i as f32 / 12.0;
+                at(r, 2.0 + 20.0 * t, 12.0 + sign * 6.5 * (t * TAU / 2.0).sin())
+            })
+            .collect::<Vec<_>>()
+    };
+    p.line(lid(1.0), line);
+    p.line(lid(-1.0), line);
+    p.circle_filled(at(r, 12.0, 12.0), r.width() / 8.0, c);
+}
+
+/// An eye that is closed.
+pub fn shut(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 14.0, c);
+    let lid = (0..=12).map(|i| {
+        let t = i as f32 / 12.0;
+        at(r, 2.0 + 20.0 * t, 11.0 + 5.0 * (t * TAU / 2.0).sin())
+    });
+    p.line(lid.collect(), line);
+}
+
+fn lock(p: &Painter, r: Rect, c: Color32, x: f32) {
+    p.rect_filled(Rect::from_min_max(at(r, 5.0, 11.0), at(r, 19.0, 21.0)), 1.5, c);
+    let line = Stroke::new(r.width() / 11.0, c);
+    let bow = (0..=10).map(|i| {
+        let a = i as f32 / 10.0 * TAU / 2.0;
+        at(r, x - 4.5 * a.cos(), 8.0 - 4.5 * a.sin())
+    });
+    let mut bow: Vec<Pos2> = bow.collect();
+    bow.insert(0, at(r, x - 4.5, 11.0));
+    if x == 12.0 {
+        bow.push(at(r, x + 4.5, 11.0));
+    }
+    p.line(bow, line);
+}
+
+pub fn locked(p: &Painter, r: Rect, c: Color32) {
+    lock(p, r, c, 12.0);
+}
+
+pub fn unlocked(p: &Painter, r: Rect, c: Color32) {
+    lock(p, r, c, 19.5);
+}
+
+pub fn plus(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 11.0, c);
+    p.line_segment([at(r, 12.0, 4.0), at(r, 12.0, 20.0)], line);
+    p.line_segment([at(r, 4.0, 12.0), at(r, 20.0, 12.0)], line);
+}
+
+pub fn copy(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 14.0, c);
+    let back = Rect::from_min_max(at(r, 4.0, 3.5), at(r, 15.0, 15.0));
+    p.rect_stroke(back, 1.0, line, StrokeKind::Middle);
+    p.rect_filled(Rect::from_min_max(at(r, 9.0, 8.5), at(r, 20.5, 20.5)), 1.0, c);
+}
+
+/// One going down into another.
+pub fn merge(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 12.0, c);
+    p.line_segment([at(r, 12.0, 3.0), at(r, 12.0, 14.0)], line);
+    p.line(vec![at(r, 7.0, 9.5), at(r, 12.0, 14.5), at(r, 17.0, 9.5)], line);
+    p.line_segment([at(r, 3.5, 20.0), at(r, 20.5, 20.0)], line);
+}
+
+pub fn bin(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 14.0, c);
+    p.line_segment([at(r, 4.0, 6.5), at(r, 20.0, 6.5)], line);
+    p.line_segment([at(r, 9.5, 3.5), at(r, 14.5, 3.5)], line);
+    p.line(vec![at(r, 6.0, 6.5), at(r, 7.2, 20.5), at(r, 16.8, 20.5), at(r, 18.0, 6.5)], line);
+    for x in [10.2, 13.8] {
+        p.line_segment([at(r, x, 10.0), at(r, x, 17.0)], line);
+    }
+}

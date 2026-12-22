@@ -76,7 +76,7 @@ fn drawing(clock: u8) -> Drawing {
         .collect();
     let settings = Settings { size: 8.0, ..Settings::default() };
     let mut d = Drawing::with_seed(4);
-    d.marks.push(Mark { settings, patch: Some(Arc::new(p)), samples, centre: pt(150.0, 100.0) });
+    d.draw(Mark { settings, patch: Some(Arc::new(p)), samples, centre: pt(150.0, 100.0) });
     d.excerpt = Some(Excerpt { track: Arc::new(clicks(120.0, 12.0)), from: 2.0 });
     d.clock = Clock { now: 0.0, length: 4.0 };
     d
@@ -86,7 +86,7 @@ fn drawing(clock: u8) -> Drawing {
 fn the_kick_moves_the_drawing() {
     let width = |d: &Drawing, now: f32, i: usize| {
         let clock = Clock { now, length: 4.0 };
-        let shapes = d.marks[0].expand_at(d.scene(clock), 0);
+        let shapes = d.layers[0].marks[0].mark.expand_at(d.scene(clock), 0);
         let b = shapes[i].bounds().unwrap();
         b.x1 - b.x0
     };
@@ -97,7 +97,7 @@ fn the_kick_moves_the_drawing() {
     }
     // Along the stroke, the end hears it later than the beginning.
     let d = drawing(1);
-    let middle = d.marks[0].expand(4, 0).len() / 2;
+    let middle = d.layers[0].marks[0].mark.expand(4, 0).len() / 2;
     assert!(width(&d, 1.03, 0) > width(&d, 1.4, 0) * 1.3);
     let loudest = |i: usize| {
         let at = |k: u32| 1.0 + k as f32 * 0.02;

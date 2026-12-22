@@ -20,10 +20,11 @@ use nigredo::{Clock, Colour, Drawing, Ink, Mark, Mirror, Patch, Sample, Settings
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 9] = [
     ("index", "Start"),
     ("examples", "Examples"),
     ("draw", "Draw"),
+    ("layers", "Layers"),
     ("patch", "Patch"),
     ("motion", "Motion"),
     ("music", "Music"),
@@ -62,7 +63,7 @@ struct Art {
 
 fn art(sheet: (f32, f32), marks: Vec<Mark>) -> Art {
     let mut drawing = Drawing::with_seed(7);
-    drawing.marks = marks;
+    marks.into_iter().for_each(|m| drawing.draw(m));
     Art { drawing, sheet, scale: 2.0, film: None }
 }
 

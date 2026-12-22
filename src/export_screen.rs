@@ -10,9 +10,9 @@ use eframe::egui::{
     TextureWrapMode, Ui, Vec2, pos2, vec2,
 };
 use image::imageops;
+use nigredo::Drawing;
 use nigredo::export::{self, Area, Compression, Fit, Format, LONGEST_SIDE, Motion, Options};
 use nigredo::geometry::Bounds;
-use nigredo::{Drawing, Ink};
 
 use crate::proof::{Proof, Prover, on_screen};
 use crate::sheet::{SHEETS, Sheet};
@@ -149,7 +149,7 @@ pub struct ExportScreen {
 
 impl ExportScreen {
     pub fn new(ui: &Ui, drawing: &Drawing, sheet: Bounds, habits: Habits) -> Self {
-        let ink = match drawing.marks.is_empty() {
+        let ink = match drawing.is_empty() {
             true => sheet,
             false => export::area(drawing, (1.0, 1.0), Area::Drawing),
         };
@@ -401,10 +401,6 @@ impl ExportScreen {
         }
         if o.format.can_be_transparent() {
             ui.add(check(&mut o.transparent, "Transparent background"));
-            let uncovers = self.drawing.marks.iter().any(|m| m.settings.ink == Ink::Paper);
-            if o.transparent && uncovers && o.format.is_vector() {
-                hint(ui, "Marks made with the background color stay visible in this format.");
-            }
         }
     }
 

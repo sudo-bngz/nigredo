@@ -6,7 +6,8 @@ use tiny_skia::Pixmap;
 
 use super::{Error, Options};
 use crate::drawing::{Clock, Drawing};
-use crate::film::Stage;
+use crate::film::{Stage, clear};
+use crate::layer::{Layer, Placed, lay};
 use crate::mark::{Mark, Shape};
 use crate::render::{self, View};
 
@@ -105,10 +106,7 @@ impl Motion {
 
 /// The finished picture, before any motion.
 pub fn still(drawing: &Drawing, view: &View, o: &Options) -> Result<Pixmap, Error> {
-    let mut canvas = blank(view, o)?;
-    let shapes: Vec<Shape> = drawing.shapes().collect();
-    render::draw(&mut canvas, &shapes, view);
-    Ok(canvas)
+    Stage::still(drawing, view, o.width, o.height).ok_or_else(too_large)
 }
 
 /// A few moments of the film, enough to know its colours.
@@ -157,7 +155,7 @@ pub fn play(
             Ok(())
         }
         Motion::Loop { .. } => {
-            let stage = Stage::new(Arc::new(drawing.clone()), *view, o.width, o.height)
+            let stage = Stage::new(Arc::new(drawing.clone()), *view, o.width, o.height, false)
                 .ok_or_else(too_large)?;
             (0..motion.frames()).try_for_each(|frame| {
                 let clock = motion.clock(frame).unwrap_or(drawing.clock);
@@ -179,7 +177,12 @@ fn replay(
         (Some(a), Some(b)) => (b.time - a.time).max(0.12),
         _ => 0.0,
     };
-    let total: f32 = drawing.marks.iter().map(lasts).sum();
+    let layers: Vec<&Layer> = drawing.visible().collect();
+    // As the hand made them, whatever their layer.
+    let mut marks: Vec<(usize, &Placed)> =
+        layers.iter().enumerate().flat_map(|(i, l)| l.marks.iter().map(move |p| (i, p))).collect();
+    marks.sort_by_key(|(_, p)| p.id);
+    let total: f32 = marks.iter().map(|(_, p)| lasts(&p.mark)).sum();
     let motion = o.motion();
     let (frames, alive) = match motion {
         Motion::Replay { seconds, hold, alive: true, .. } => {
@@ -187,8 +190,22 @@ fn replay(
         }
         _ => (motion.frames(), None),
     };
-    // What is finished is kept, unless it goes on moving.
-    let mut dry = blank(view, o)?;
+    // What is finished is kept in each layer, unless it goes on moving. A plain
+    // first layer needs no plate: it is drawn on the paper.
+    let mut ground = blank(view, o)?;
+    let direct = |i: usize| i == 0 && layers[0].is_plain();
+    let mut plates =
+        (0..layers.len())
+            .map(|i| {
+                if direct(i) {
+                    Ok(None)
+                } else {
+                    Pixmap::new(o.width, o.height).ok_or(()).map(Some)
+                }
+            })
+            .collect::<Result<Vec<_>, ()>>()
+            .map_err(|()| too_large())?;
+    let over = clear(view);
     let (mut done, mut begun) = (0, 0.0);
     for frame in 0..frames {
         let clock = motion.clock(frame).unwrap_or(drawing.clock);
@@ -196,36 +213,50 @@ fn replay(
         let share = (frame + 1) as f32 / frames as f32;
         let share = alive.map_or(share, |drawn| (share / drawn).min(1.0));
         let now = total * share;
-        while let Some(mark) = drawing.marks.get(done) {
-            if share < 1.0 && begun + lasts(mark) > now {
+        while let Some(&(layer, p)) = marks.get(done) {
+            if share < 1.0 && begun + lasts(&p.mark) > now {
                 break;
             }
             if alive.is_none() {
-                render::draw(&mut dry, &mark.expand_at(drawing.scene(clock), done), view);
+                let shapes = p.mark.expand_at(drawing.scene(clock), p.id);
+                match &mut plates[layer] {
+                    Some(plate) => render::draw(plate, &shapes, &over),
+                    None => render::draw(&mut ground, &shapes, view),
+                }
             }
-            begun += lasts(mark);
+            begun += lasts(&p.mark);
             done += 1;
         }
-        let mut shapes = Vec::new();
+        // What is only on this frame, layer by layer.
+        let mut wet: Vec<Vec<Shape>> = vec![Vec::new(); layers.len()];
         if alive.is_some() {
-            for (i, mark) in drawing.marks.iter().enumerate().take(done) {
-                shapes.extend(mark.expand_at(drawing.scene(clock), i));
+            for (layer, p) in &marks[..done] {
+                wet[*layer].extend(p.mark.expand_at(drawing.scene(clock), p.id));
             }
         }
-        if let Some(mark) = drawing.marks.get(done).filter(|_| now > begun) {
-            let start = mark.samples.first().map_or(0.0, |s| s.time);
-            let samples = mark.samples.iter().copied();
+        if let Some((layer, p)) = marks.get(done).filter(|_| now > begun) {
+            let start = p.mark.samples.first().map_or(0.0, |s| s.time);
+            let samples = p.mark.samples.iter().copied();
             let samples = samples.take_while(|s| s.time - start <= now - begun).collect();
-            let part = Mark { samples, ..mark.clone() };
-            shapes.extend(part.expand_at(drawing.scene(clock), done));
+            let part = Mark { samples, ..(*p.mark).clone() };
+            wet[*layer].extend(part.expand_at(drawing.scene(clock), p.id));
         }
-        if shapes.is_empty() {
-            each(frame, &dry)?;
-        } else {
-            let mut wet = dry.clone();
-            render::draw(&mut wet, &shapes, view);
-            each(frame, &wet)?;
+        let mut picture = ground.clone();
+        for ((layer, plate), wet) in layers.iter().zip(&plates).zip(wet) {
+            let rows = 0..o.height as usize;
+            match plate {
+                None => render::draw(&mut picture, &wet, view),
+                Some(plate) if wet.is_empty() => {
+                    lay(&mut picture, plate, layer.opacity, layer.blend, rows);
+                }
+                Some(plate) => {
+                    let mut plate = plate.clone();
+                    render::draw(&mut plate, &wet, &over);
+                    lay(&mut picture, &plate, layer.opacity, layer.blend, rows);
+                }
+            }
         }
+        each(frame, &picture)?;
     }
     Ok(())
 }

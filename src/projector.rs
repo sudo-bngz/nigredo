@@ -55,7 +55,7 @@ impl Projector {
                 });
                 if !ready {
                     let [w, h] = shot.size;
-                    stage = Stage::new(shot.drawing.clone(), shot.view, w, h)
+                    stage = Stage::new(shot.drawing.clone(), shot.view, w, h, true)
                         .map(|s| (shot.drawing.clone(), shot.size, shot.view, s));
                 }
                 let Some((_, _, _, stage)) = &stage else { break };

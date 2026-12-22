@@ -71,11 +71,14 @@ strip below shows the options of whatever is active.
 | `z` | guides: center, thirds, the zones that Instagram covers |
 | `r` | reroll: the same gestures, with new chance |
 | `e` | export |
-| `cmd`/`ctrl` `n` | clear; the sheet is gone unless exported |
+| `cmd`/`ctrl` `n` | clear |
+| `cmd`/`ctrl` `z` | undo, and with `shift` redo |
+| `cmd`/`ctrl` `l` | layers |
+| `cmd`/`ctrl` `shift` `n` | new layer |
 | `tab` | hide the toolbar |
 | `h` | help |
 
-Changing the background colour also changes everything drawn with it.
+Drawing with the background colour erases the layer you are on.
 
 **Format** gives the sheet a real size: a reel, a post, HD, A4, A3, a record sleeve or
 your own. What is on the sheet is what is exported.
@@ -84,6 +87,15 @@ your own. What is on the sheet is what is exported.
 
 Affects add up. Displace and Glitch belong to the drawing, not to the mark:
 everything is bent and cut in the same places.
+
+### Layers
+
+![The layers panel beside a reel](docs/layers.png)
+
+Each layer has an eye, a lock, an opacity and a blend mode. Drag them to change
+their order, double-click a name to change it. Drawing with the background color
+erases the layer you are on, and shows what is under it. In an SVG they are groups
+with their names.
 
 ### Patch
 
@@ -105,7 +117,7 @@ makes them swell along the line.
 - Drag a title to move a module. Its light switches it off.
 - With the rack open, tools and affects from the toolbar or the keys are added as
   modules, already plugged. A second tool brings a mixer.
-- `cmd`/`ctrl` `z` undoes the patch.
+- `cmd`/`ctrl` `z` undoes the patch, while the rack is open.
 
 Your last mark stays wet while the rack is open: it follows every knob and cable
 until you draw another one, or close the rack. The patch goes on drawing when the
@@ -220,8 +232,6 @@ that very frame. Three things can move, in MP4, MOV, WebP, GIF and PNG:
 - **Boil** loops the same gestures through several seeds.
 
 ![A drawing making itself](docs/replay.gif)
-
-There is no undo, except for cables.
 
 A tablet's pressure sets the weight of the line. With a mouse, a slow hand
 leaves more ink.

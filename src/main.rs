@@ -4,6 +4,7 @@ mod app;
 mod ear;
 mod export_screen;
 mod icons;
+mod layers;
 mod music;
 mod projector;
 mod proof;
@@ -72,7 +73,7 @@ fn main() -> ExitCode {
         viewport: ViewportBuilder::default()
             .with_title("nigredo")
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([980.0, 480.0]),
+            .with_min_inner_size([1080.0, 480.0]),
         ..Default::default()
     };
     match eframe::run_native(

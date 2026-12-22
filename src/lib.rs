@@ -11,6 +11,7 @@ pub mod drawing;
 pub mod export;
 pub mod film;
 pub mod geometry;
+pub mod layer;
 pub mod mark;
 pub mod patch;
 pub mod pen;
@@ -19,5 +20,6 @@ mod tools;
 pub mod track;
 
 pub use drawing::{Clock, Drawing, Scene};
+pub use layer::{Blend, Layer, Placed};
 pub use mark::{Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
 pub use patch::Patch;

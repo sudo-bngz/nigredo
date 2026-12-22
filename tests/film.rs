@@ -7,6 +7,12 @@ use nigredo::patch::{Input, Kind, PRESETS};
 use nigredo::render::View;
 use nigredo::{Clock, Drawing, Ink, Mark, Patch, Sample, Scene, Settings, Shape};
 
+/// Puts these marks in place of the others.
+fn fill(d: &mut Drawing, marks: Vec<Mark>) {
+    d.layers[0].marks.clear();
+    marks.into_iter().for_each(|m| d.draw(m));
+}
+
 fn mark(patch: Option<Patch>, y: f32) -> Mark {
     let samples = (0..90)
         .map(|i| Sample {
@@ -98,15 +104,15 @@ fn a_smooth_control_never_shuffles_the_drawing() {
 fn a_stage_draws_the_same_as_the_whole_drawing() {
     let moving = PRESETS.iter().find(|p| p.name == "Jellyfish").unwrap();
     let mut d = Drawing::with_seed(5);
-    d.marks = vec![mark(None, 60.0), mark(Some((moving.make)()), 100.0), mark(None, 140.0)];
-    assert!(d.moves() && !d.marks[0].moves());
+    fill(&mut d, vec![mark(None, 60.0), mark(Some((moving.make)()), 100.0), mark(None, 140.0)]);
+    assert!(d.moves() && !d.layers[0].marks[0].mark.moves());
     let clock = Clock { now: 1.7, length: 4.0 };
     let view = View::sheet(d.paper, 1.0);
-    let stage = Stage::new(Arc::new(d.clone()), view, 300, 200).unwrap();
-    let last = d.marks.pop();
-    let without = Stage::new(Arc::new(d.clone()), view, 300, 200).unwrap();
+    let stage = Stage::new(Arc::new(d.clone()), view, 300, 200, true).unwrap();
+    let last = d.layers[0].marks.pop().map(|p| p.mark);
+    let without = Stage::new(Arc::new(d.clone()), view, 300, 200, true).unwrap();
     // A wet mark is drawn as it will be once finished.
-    let (a, b) = (stage.frame(clock, None), without.frame(clock, last.as_ref()));
+    let (a, b) = (stage.frame(clock, None), without.frame(clock, last.as_deref()));
     assert_eq!(a.data(), b.data());
     assert_ne!(a.data(), stage.frame(Clock { now: 2.5, length: 4.0 }, None).data());
 }
@@ -124,7 +130,7 @@ fn film(format: Format, motion: Motion, transparent: bool, times: u32) -> (Vec<u
     let make = PRESETS.iter().find(|p| p.name == "Carousel").unwrap().make;
     let mut d = Drawing::with_seed(5);
     d.paper = [30, 90, 60];
-    d.marks = vec![mark(Some(make()), 60.0)];
+    fill(&mut d, vec![mark(Some(make()), 60.0)]);
     // An odd size, which videos cannot have.
     let o = Options {
         format,
