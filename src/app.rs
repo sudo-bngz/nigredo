@@ -518,10 +518,8 @@ impl App {
                 self.put_on(ui, Track::groove());
                 self.note = "This is the built-in groove. Music opens a track of yours.".into();
             }
-            Family::Motion | Family::Music => {
-                if !self.film.as_ref().is_some_and(|f| f.runs) {
-                    self.toggle_film(ui);
-                }
+            Family::Motion | Family::Music if !self.film.as_ref().is_some_and(|f| f.runs) => {
+                self.toggle_film(ui);
             }
             _ => {}
         }
