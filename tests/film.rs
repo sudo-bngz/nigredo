@@ -5,7 +5,7 @@ use nigredo::film::Stage;
 use nigredo::geometry::pt;
 use nigredo::patch::{Input, Kind, PRESETS};
 use nigredo::render::View;
-use nigredo::{Clock, Drawing, Ink, Mark, Patch, Sample, Settings, Shape};
+use nigredo::{Clock, Drawing, Ink, Mark, Patch, Sample, Scene, Settings, Shape};
 
 fn mark(patch: Option<Patch>, y: f32) -> Mark {
     let samples = (0..90)
@@ -21,7 +21,7 @@ fn mark(patch: Option<Patch>, y: f32) -> Mark {
 }
 
 fn at(m: &Mark, now: f32) -> Vec<Shape> {
-    m.expand_at(5, 0, Clock { now, length: 4.0 })
+    m.expand_at(Scene { seed: 5, clock: Clock { now, length: 4.0 }, excerpt: None }, 0)
 }
 
 /// How far the points of two versions are from each other, at the most.

@@ -71,6 +71,16 @@ impl Motion {
         }
     }
 
+    /// How many frames of a video, which has one pace, this one takes.
+    pub fn shown(self, frame: u32) -> u32 {
+        (self.delay(frame) as f32 * self.rate() as f32 / 1000.0).round().max(1.0) as u32
+    }
+
+    /// The frames of a whole video.
+    pub fn frames_shown(self) -> u32 {
+        (0..self.frames()).map(|f| self.shown(f)).sum()
+    }
+
     /// Frames per second.
     pub fn rate(self) -> u32 {
         match self {
@@ -191,7 +201,7 @@ fn replay(
                 break;
             }
             if alive.is_none() {
-                render::draw(&mut dry, &mark.expand_at(drawing.seed, done, clock), view);
+                render::draw(&mut dry, &mark.expand_at(drawing.scene(clock), done), view);
             }
             begun += lasts(mark);
             done += 1;
@@ -199,7 +209,7 @@ fn replay(
         let mut shapes = Vec::new();
         if alive.is_some() {
             for (i, mark) in drawing.marks.iter().enumerate().take(done) {
-                shapes.extend(mark.expand_at(drawing.seed, i, clock));
+                shapes.extend(mark.expand_at(drawing.scene(clock), i));
             }
         }
         if let Some(mark) = drawing.marks.get(done).filter(|_| now > begun) {
@@ -207,7 +217,7 @@ fn replay(
             let samples = mark.samples.iter().copied();
             let samples = samples.take_while(|s| s.time - start <= now - begun).collect();
             let part = Mark { samples, ..mark.clone() };
-            shapes.extend(part.expand_at(drawing.seed, done, clock));
+            shapes.extend(part.expand_at(drawing.scene(clock), done));
         }
         if shapes.is_empty() {
             each(frame, &dry)?;

@@ -4,9 +4,11 @@ mod app;
 mod ear;
 mod export_screen;
 mod icons;
+mod music;
 mod projector;
 mod proof;
 mod rack;
+mod speaker;
 mod surface;
 mod tablet;
 mod toolbar;
@@ -18,18 +20,20 @@ use eframe::egui::ViewportBuilder;
 use nigredo::Drawing;
 
 const USAGE: &str = "\
-Usage: nigredo [--seed N] [--out DIR]
+Usage: nigredo [--seed N] [--out DIR] [--track FILE]
 
-  --seed N    start from this seed instead of a random one
-  --out DIR   where exports go (default: nigredo, in your pictures folder)";
+  --seed N      start from this seed instead of a random one
+  --out DIR     where exports go (default: nigredo, in your pictures folder)
+  --track FILE  a piece of music to draw to";
 
 struct Options {
     drawing: Drawing,
     out: PathBuf,
+    track: Option<PathBuf>,
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
-    let (mut seed, mut out) = (None, None);
+    let (mut seed, mut out, mut track) = (None, None, None);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -38,6 +42,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
                 seed = Some(text.parse().map_err(|_| format!("not a seed: {text}"))?);
             }
             "--out" => out = Some(PathBuf::from(value()?)),
+            "--track" => track = Some(PathBuf::from(value()?)),
             "-h" | "--help" => return Ok(None),
             _ => return Err(format!("unknown option: {arg}")),
         }
@@ -46,11 +51,12 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
     Ok(Some(Options {
         drawing: seed.map_or_else(Drawing::default, Drawing::with_seed),
         out: out.unwrap_or_else(|| pictures().join("nigredo")),
+        track,
     }))
 }
 
 fn main() -> ExitCode {
-    let Options { drawing, out } = match options(std::env::args().skip(1)) {
+    let Options { drawing, out, track } = match options(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
             println!("{USAGE}");
@@ -71,7 +77,7 @@ fn main() -> ExitCode {
     match eframe::run_native(
         "nigredo",
         native,
-        Box::new(|cc| Ok(Box::new(app::App::new(cc, drawing, out)))),
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, drawing, out, track)))),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

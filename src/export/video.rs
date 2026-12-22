@@ -10,6 +10,7 @@ use super::encode::straight;
 use super::{Error, Format, Options, motion};
 use crate::drawing::Drawing;
 use crate::render::View;
+use crate::track::RATE;
 
 /// Where ffmpeg is, if it is installed.
 pub fn ffmpeg() -> Option<&'static Path> {
@@ -86,6 +87,28 @@ impl Running {
     }
 }
 
+/// The sound of a file, left and right one after the other.
+pub fn read_sound(path: &Path, rate: u32) -> Result<Vec<i16>, String> {
+    let read = || -> Result<Vec<u8>, Error> {
+        let mut command = tool()?;
+        command.arg("-i").arg(path).args(["-vn", "-ac", "2", "-ar", &rate.to_string()]);
+        command.args(["-f", "s16le", "-"]);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut running = Running(command.spawn().map_err(Error::from)?);
+        let mut all = Vec::new();
+        if let Some(mut pipe) = running.0.stdout.take() {
+            pipe.read_to_end(&mut all).map_err(Error::from)?;
+        }
+        running.finish()?;
+        Ok(all)
+    };
+    match read() {
+        Ok(bytes) => Ok(bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()),
+        Err(Error::Failed(why)) => Err(why),
+        Err(Error::Stopped) => Err("stopped".into()),
+    }
+}
+
 pub fn film(
     drawing: &Drawing,
     view: &View,
@@ -120,8 +143,7 @@ pub fn film(
     motion::play(drawing, view, o, &mut |frame, picture| {
         let rgba = straight(picture);
         // A video has one pace: a frame that stays is written several times.
-        let times = (motion.delay(frame) as f32 * rate as f32 / 1000.0).round().max(1.0) as u32;
-        for _ in 0..times {
+        for _ in 0..motion.shown(frame) {
             let pipe = running.0.stdin.as_mut();
             if pipe.is_none_or(|p| p.write_all(&rgba).is_err()) {
                 // It has stopped, and finish() will say why.
@@ -133,14 +155,32 @@ pub fn film(
     })
     .or_else(|e| if broken { Ok(()) } else { Err(e) })?;
     running.finish()?;
-    if o.times <= 1 {
+    let times = o.times.max(1);
+    let excerpt = drawing.excerpt.as_ref().filter(|_| o.sound);
+    if times == 1 && excerpt.is_none() {
         return std::fs::read(&out.0).map_err(Error::from);
     }
-    // Repeated without encoding again.
+    // The picture is repeated without encoding it again. The sound is laid in
+    // one piece, for a compressed one would leave a gap at every turn.
     let whole = Scratch::new(o.format.extension());
     let mut command = tool()?;
-    command.args(["-stream_loop", &(o.times - 1).to_string(), "-i"]).arg(&out.0);
-    command.args(["-c", "copy", "-movflags", "+faststart"]).arg(&whole.0);
+    command.args(["-stream_loop", &(times - 1).to_string(), "-i"]).arg(&out.0);
+    let sound = Scratch::new("raw");
+    if let Some(excerpt) = excerpt {
+        let once = motion.frames_shown() as f32 / rate as f32;
+        let cut = excerpt.sound(once, once * times as f32);
+        let bytes: Vec<u8> = cut.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(&sound.0, bytes).map_err(Error::from)?;
+        let pace = RATE.to_string();
+        command.args(["-f", "s16le", "-ar", &pace, "-ac", "2", "-i"]).arg(&sound.0);
+        command.args(["-map", "0:v", "-map", "1:a"]);
+        if o.format == Format::Mp4 {
+            command.args(["-c:a", "aac", "-b:a", "256k"]);
+        } else {
+            command.args(["-c:a", "pcm_s16le"]);
+        }
+    }
+    command.args(["-c:v", "copy", "-movflags", "+faststart"]).arg(&whole.0);
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     Running(command.spawn().map_err(Error::from)?).finish()?;
     std::fs::read(&whole.0).map_err(Error::from)

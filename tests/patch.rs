@@ -61,7 +61,9 @@ fn every_module_plugs_itself_in_and_draws() {
 
 #[test]
 fn every_control_turns_a_knob() {
-    for kind in Kind::ALL.into_iter().filter(|k| k.spec().group == Group::Control) {
+    let controls = Kind::ALL.into_iter().filter(|k| k.spec().group == Group::Control);
+    // A track needs music: it has tests of its own.
+    for kind in controls.filter(|k| *k != Kind::Track) {
         let (mut p, tool) = simple(Kind::Blot);
         let still = shapes(&p);
         let id = p.add(kind);

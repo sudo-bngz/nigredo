@@ -12,7 +12,8 @@ use eframe::egui::{
 };
 use nigredo::geometry::{Station, pt};
 use nigredo::patch::{self, Group, Input, Kind, Module, PRESETS, Patch, Signal};
-use nigredo::{Clock, Settings};
+use nigredo::track::Excerpt;
+use nigredo::{Clock, Scene, Settings};
 
 use crate::icons::{self, Icon};
 use crate::toolbar::{FAINT, PRESSED, TEXT, item, menu_frame};
@@ -72,6 +73,7 @@ pub fn icon(kind: Kind) -> Icon {
         Kind::Terrain => icons::terrain,
         Kind::Envelope => icons::envelope,
         Kind::Sound => icons::sound,
+        Kind::Track => icons::note,
         Kind::Combine => icons::combine,
         Kind::Sheet => icons::sheet,
     }
@@ -97,7 +99,11 @@ pub struct Live {
     /// The moment of the film.
     pub clock: Clock,
     pub runs: bool,
+    /// Whether the last mark follows the patch.
+    pub follows: bool,
     pub seed: u64,
+    /// The music, if there is any.
+    pub excerpt: Option<Excerpt>,
 }
 
 #[derive(Default)]
@@ -174,7 +180,7 @@ impl Rack {
 
         let mut answer = Answer::default();
         let (head, body) = area.split_top_bottom_at_y(area.top() + HEAD);
-        self.head(ui, head, patch, toolbar, &mut answer);
+        self.head(ui, head, patch, toolbar, live.follows, &mut answer);
         self.jacks.clear();
         let mut child = ui.new_child(UiBuilder::new().max_rect(body).id_salt("rack"));
         child.set_clip_rect(body);
@@ -199,6 +205,7 @@ impl Rack {
         area: Rect,
         patch: &mut Patch,
         toolbar: &Settings,
+        follows: bool,
         answer: &mut Answer,
     ) {
         ui.painter().rect_filled(area, 0.0, Color32::from_rgb(58, 58, 62));
@@ -262,8 +269,10 @@ impl Rack {
             }
             let hint = if patch.cables.is_empty() {
                 "Drag from jack to jack to plug a cable."
-            } else {
+            } else if follows {
                 "Your last mark follows the patch."
+            } else {
+                "Draw something: it will follow the patch."
             };
             let hint = RichText::new(hint).size(11.5).color(Color32::from_gray(165));
             ui.add(Label::new(hint).truncate());
@@ -660,7 +669,8 @@ fn colour_of(patch: &Patch, jack: Jack) -> Color32 {
 }
 
 fn read(patch: &Patch, from: (u32, u8), at: &[Station], live: &Live) -> Vec<f32> {
-    patch::read_control(patch, from, at, 0.0, live.seed, live.clock)
+    let scene = Scene { seed: live.seed, clock: live.clock, excerpt: live.excerpt.as_ref() };
+    patch::read_control(patch, from, at, 0.0, scene)
 }
 
 /// Turns a knob with the pointer: up and down, slower with shift, and back to
@@ -796,6 +806,23 @@ fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
                 pos2(r.left() + 5.0 + (r.width() - 10.0) * live.now.sound, r.center().y + 5.0),
             );
             p.rect_filled(level, 2.0, tint);
+        }
+        Kind::Track => {
+            if live.excerpt.is_none() {
+                let font = FontId::proportional(11.0);
+                let text = "Load a track with Music, above";
+                p.text(r.center(), Align2::CENTER_CENTER, text, font, FAINT);
+                return;
+            }
+            let step = (r.width() - 6.0) / spec.outputs.len() as f32;
+            for i in 0..spec.outputs.len() as u8 {
+                let v = read(patch, (m.id, i), &[live.now], live)[0].clamp(0.0, 1.0);
+                let left = r.left() + 4.0 + step * f32::from(i);
+                let floor = r.bottom() - 4.0;
+                let top = floor - 1.5 - v * (r.height() - 9.5);
+                let bar = Rect::from_min_max(pos2(left, top), pos2(left + step - 2.0, floor));
+                p.rect_filled(bar, 1.0, colour_of(patch, Jack::Out(m.id, i)));
+            }
         }
         _ => {
             // Two seconds of it: the last ones, or the first of a stroke.

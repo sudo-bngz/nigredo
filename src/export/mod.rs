@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub use encode::Compression;
 pub use motion::Motion;
-pub use video::{ffmpeg, frames as film_frames};
+pub use video::{ffmpeg, frames as film_frames, read_sound};
 
 use crate::drawing::{Clock, Drawing};
 use crate::geometry::{Bounds, pt};
@@ -133,6 +133,8 @@ pub struct Options {
     /// For TIFF.
     pub compression: Compression,
     pub motion: Motion,
+    /// Whether a video has the music of the drawing.
+    pub sound: bool,
     /// How many times a video plays its film.
     pub times: u32,
 }
@@ -155,6 +157,7 @@ impl Default for Options {
             dither: true,
             compression: Compression::Lzw,
             motion: Motion::Still,
+            sound: true,
             times: 1,
         }
     }

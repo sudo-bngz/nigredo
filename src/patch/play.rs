@@ -7,25 +7,25 @@ use std::rc::Rc;
 use super::{Id, Input, Kind, Module, Patch};
 use crate::affects;
 use crate::chance::{Chance, hash};
-use crate::drawing::Clock;
+use crate::drawing::Scene;
 use crate::geometry::{Contour, Placement, Point, Station};
 use crate::mark::{Fade, Ink, Shape};
 use crate::pen;
 use crate::tools::{self, Dials};
+use crate::track::Part;
 
 /// What the patch is given, besides the gesture.
 #[derive(Clone, Copy, Debug)]
-pub struct Env {
+pub struct Env<'a> {
     pub ink: Ink,
     pub opacity: f32,
     /// Width of the line, or `None` to fill.
     pub line: Option<f32>,
     /// Where the mirrors cross.
     pub centre: Point,
-    pub seed: u64,
+    pub scene: Scene<'a>,
     /// The position of the mark in the drawing.
     pub mark: u64,
-    pub clock: Clock,
 }
 
 /// A shape on its way through the patch.
@@ -41,7 +41,7 @@ struct Body {
 struct Player<'a> {
     modules: HashMap<Id, &'a Module>,
     cables: HashMap<(Id, Input), ((Id, u8), f32)>,
-    env: Env,
+    env: Env<'a>,
     raw: Vec<Station>,
     trail: Vec<Station>,
     start: f32,
@@ -72,25 +72,17 @@ pub fn read_control(
     from: (Id, u8),
     at: &[Station],
     start: f32,
-    seed: u64,
-    clock: Clock,
+    scene: Scene,
 ) -> Vec<f32> {
-    let env = Env {
-        ink: Ink::Paper,
-        opacity: 1.0,
-        line: None,
-        centre: Point::default(),
-        seed,
-        mark: 0,
-        clock,
-    };
+    let env =
+        Env { ink: Ink::Paper, opacity: 1.0, line: None, centre: Point::default(), scene, mark: 0 };
     let mut player = Player::new(patch, env, Vec::new());
     player.start = start;
     at.iter().map(|at| player.control(from, at)).collect()
 }
 
 impl<'a> Player<'a> {
-    fn new(patch: &'a Patch, env: Env, raw: Vec<Station>) -> Self {
+    fn new(patch: &'a Patch, env: Env<'a>, raw: Vec<Station>) -> Self {
         Self {
             modules: patch.modules.iter().map(|m| (m.id, m)).collect(),
             cables: patch.cables.iter().map(|c| (c.to, (c.from, c.amount))).collect(),
@@ -140,8 +132,8 @@ impl<'a> Player<'a> {
     /// Where a field has drifted, going at `speed` along a circle: that is the
     /// way for it to always move on and still come back.
     fn drift(&self, speed: f32) -> Point {
-        let radius = speed * self.env.clock.length / std::f32::consts::TAU;
-        let angle = self.env.clock.share() * std::f32::consts::TAU;
+        let radius = speed * self.env.scene.clock.length / std::f32::consts::TAU;
+        let angle = self.env.scene.clock.share() * std::f32::consts::TAU;
         Point { x: (angle.cos() - 1.0) * radius, y: angle.sin() * radius }
     }
 
@@ -155,15 +147,30 @@ impl<'a> Player<'a> {
         let into =
             |i: u8| self.cables.get(&(id, Input::Port(i))).map(|&(from, _)| self.control(from, at));
         // The same drawing seed, but other numbers for each module.
-        let seed = self.env.seed ^ (u64::from(id) + 1) << 32;
+        let seed = self.env.scene.seed ^ (u64::from(id) + 1) << 32;
         match m.kind {
             Kind::Hand if out == 1 => at.weight,
             Kind::Hand => at.speed / (at.speed + 600.0),
             Kind::Sound => at.sound,
+            Kind::Track => {
+                let Some(excerpt) = self.env.scene.excerpt else {
+                    return 0.0;
+                };
+                // Further along the stroke, the music is heard later.
+                let late = match self.switch(m, 0) {
+                    0 => 0.0,
+                    1 => at.time - self.start,
+                    _ => at.along / 400.0,
+                } * self.knob(m, 1, at);
+                let clock = self.env.scene.clock;
+                let now = excerpt.from + (clock.now - late).rem_euclid(clock.length.max(0.01));
+                let part = Part::ALL[usize::from(out).min(Part::ALL.len() - 1)];
+                excerpt.track.read(part, now, self.knob(m, 0, at))
+            }
             Kind::Lfo => {
                 let turns = self.clock(self.switch(m, 1), at) * self.knob(m, 0, at)
                     + self.knob(m, 1, at)
-                    - self.env.clock.turns(self.flow(m));
+                    - self.env.scene.clock.turns(self.flow(m));
                 let p = turns.rem_euclid(1.0);
                 match self.switch(m, 0) {
                     0 => (p * std::f32::consts::TAU).sin(),
@@ -181,7 +188,7 @@ impl<'a> Player<'a> {
             Kind::Sequencer => {
                 let steps = self.knob(m, 9, at).max(1.0) as i64;
                 // It moves by whole rounds, or the loop would end on another step.
-                let gone = self.env.clock.turns(self.flow(m) / steps as f32) * steps as f32;
+                let gone = self.env.scene.clock.turns(self.flow(m) / steps as f32) * steps as f32;
                 let beat = self.clock(self.switch(m, 1), at) * self.knob(m, 8, at) - gone;
                 let step = |k: i64| self.knob(m, k.rem_euclid(steps) as usize, at);
                 held(beat, self.switch(m, 0) == 1, step)
@@ -190,8 +197,8 @@ impl<'a> Player<'a> {
                 let beat = self.clock(self.switch(m, 1), at) * self.knob(m, 0, at);
                 let glides = self.switch(m, 0) == 1;
                 // Each step draws again where it is, as often as it flows.
-                let draws = self.env.clock.whole(self.flow(m)).max(1);
-                let draw = self.env.clock.share() * draws as f32;
+                let draws = self.env.scene.clock.whole(self.flow(m)).max(1);
+                let draw = self.env.scene.clock.share() * draws as f32;
                 let step = |k: i64| held(draw, glides, |n| hash(k, n.rem_euclid(draws), seed));
                 held(beat, glides, step) * 2.0 - 1.0
             }
@@ -205,8 +212,9 @@ impl<'a> Player<'a> {
             Kind::Envelope => {
                 let mut since = at.time - self.start;
                 if self.switch(m, 0) == 1 {
-                    let pulses = self.env.clock.whole(self.flow(m)).max(1) as f32;
-                    since = (self.env.clock.now - since).rem_euclid(self.env.clock.length / pulses);
+                    let pulses = self.env.scene.clock.whole(self.flow(m)).max(1) as f32;
+                    since = (self.env.scene.clock.now - since)
+                        .rem_euclid(self.env.scene.clock.length / pulses);
                 }
                 let (attack, decay) = (self.knob(m, 0, at), self.knob(m, 1, at));
                 if since < attack {
@@ -281,7 +289,7 @@ impl<'a> Player<'a> {
             line: self.env.line,
             curved: self.switch(m, 0) == 0,
         };
-        let mut chance = Chance::new(self.env.seed, self.env.mark, m.id);
+        let mut chance = Chance::new(self.env.scene.seed, self.env.mark, m.id);
         tool(&self.trail, &self.raw, &dials, &mut chance)
             .into_iter()
             .enumerate()
@@ -300,7 +308,7 @@ impl<'a> Player<'a> {
     }
 
     fn affect(&self, m: &Module, bodies: &[Body]) -> Vec<Body> {
-        let seed = self.env.seed;
+        let seed = self.env.scene.seed;
         // A source of chance for one body, whatever stands before it.
         let pick = |b: &Body, n: i64| hash(b.key as i64, n, seed ^ u64::from(m.id) << 48);
         match m.kind {
@@ -369,8 +377,8 @@ impl<'a> Player<'a> {
             }),
             Kind::Glitch => {
                 // Other slices every so often. The first are those of the still.
-                let cuts = self.env.clock.whole(self.flow(m)).max(1) as u64;
-                let cut = (self.env.clock.share() * cuts as f32) as u64 % cuts;
+                let cuts = self.env.scene.clock.whole(self.flow(m)).max(1) as u64;
+                let cut = (self.env.scene.clock.share() * cuts as f32) as u64 % cuts;
                 let seed = seed ^ cut << 20;
                 each(bodies, |b| {
                     let amount = self.knob(m, 0, &b.born);

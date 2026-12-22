@@ -185,7 +185,7 @@ macro_rules! control {
 }
 
 impl Kind {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Hand,
         Self::Shape,
         Self::Speed,
@@ -214,6 +214,7 @@ impl Kind {
         Self::Terrain,
         Self::Envelope,
         Self::Sound,
+        Self::Track,
         Self::Combine,
         Self::Sheet,
     ];
@@ -416,6 +417,29 @@ impl Kind {
                 &[Switch { options: &["Stroke", "Pulse"], rest: 0 }]
             ),
             Self::Sound => control!("Sound", "how loud the input is", &[], &[]),
+            Self::Track => {
+                const {
+                    &Spec {
+                        name: "Track",
+                        about: "the music, part by part",
+                        group: Group::Control,
+                        knobs: &[
+                            fixed("Decay", 0.03, 2.0, 0.35, Exponential),
+                            fixed("Spread", 0.05, 20.0, 1.0, Exponential),
+                        ],
+                        switches: &[Switch { options: &["Together", "Stroke", "Length"], rest: 0 }],
+                        inputs: &[],
+                        outputs: &[
+                            port("Level", Signal::Control),
+                            port("Kick", Signal::Control),
+                            port("Bass", Signal::Control),
+                            port("Mids", Signal::Control),
+                            port("Hats", Signal::Control),
+                            port("Highs", Signal::Control),
+                        ],
+                    }
+                }
+            }
             Self::Combine => {
                 const {
                     &Spec {

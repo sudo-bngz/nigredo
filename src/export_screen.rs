@@ -459,6 +459,7 @@ impl ExportScreen {
         heading(ui, "Motion");
         let o = &mut self.habits.options;
         let length = self.drawing.clock.length;
+        let longest = length.max(60.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             let now = std::mem::discriminant(&o.motion);
@@ -491,7 +492,9 @@ impl ExportScreen {
                     },
                 );
                 row(ui, "Duration", |ui| {
-                    ui.add(Slider::new(seconds, 1.0..=60.0).suffix(" s").fixed_decimals(1));
+                    // Not rounded to a tenth: bars of music would lose their beat.
+                    let slider = Slider::new(seconds, 1.0..=longest).suffix(" s");
+                    ui.add(slider.min_decimals(1).max_decimals(3));
                 });
                 row(ui, "Rate", |ui| {
                     ui.add(Slider::new(rate, 5..=60).suffix(" fps"));
@@ -526,6 +529,10 @@ impl ExportScreen {
             row(ui, "Repeat", |ui| {
                 ui.add(Slider::new(&mut o.times, 1..=20).suffix(" ×"));
             });
+            if let Some(excerpt) = &self.drawing.excerpt {
+                let name = format!("With the music: {}", excerpt.track.name);
+                ui.add(check(&mut o.sound, &name));
+            }
         }
     }
 

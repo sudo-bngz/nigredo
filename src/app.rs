@@ -7,10 +7,12 @@ use eframe::egui::{
 };
 use nigredo::geometry::{Station, pt};
 use nigredo::patch::Kind;
+use nigredo::track::{Excerpt, Track};
 use nigredo::{Clock, Colour, Drawing, Ink, Mark, Patch, Sample, Settings, Shape, Tool};
 
 use crate::ear::Ear;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
+use crate::music::{Music, OUTLINE};
 use crate::projector::Projector;
 use crate::rack::{Live, Rack};
 use crate::surface::Surface;
@@ -93,13 +95,23 @@ pub struct App {
     pub film: Option<Film>,
     /// Seconds of a loop.
     pub length: f32,
+    pub music: Music,
     pub note: String,
     pub bar: bool,
     pub help: bool,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, drawing: Drawing, out: PathBuf) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        drawing: Drawing,
+        out: PathBuf,
+        track: Option<PathBuf>,
+    ) -> Self {
+        let mut music = Music::default();
+        if let Some(path) = track {
+            music.open(&cc.egui_ctx, path);
+        }
         tablet::watch();
         cc.egui_ctx.set_theme(egui::Theme::Light);
         Self {
@@ -129,6 +141,7 @@ impl App {
             pending: false,
             film: None,
             length: 8.0,
+            music,
             note: String::new(),
             bar: true,
             help: false,
@@ -249,16 +262,86 @@ impl App {
         // The projector takes over: the sheet is drawn again when it ends.
         self.surface = None;
         if !self.drawing.moves() && !(self.playing && self.patch.moves()) {
-            self.note = "Nothing moves yet: plug an LFO in the rack (Space), \
-                         or draw with Displace or Glitch."
-                .into();
+            self.note = if self.drawing.excerpt.is_some() {
+                "Nothing moves to the music yet: in the rack (Space), add a Track \
+                 and plug its Kick into a knob, then draw."
+            } else {
+                "Nothing moves yet: plug an LFO in the rack (Space), \
+                 or draw with Displace or Glitch."
+            }
+            .into();
         }
     }
 
     /// Back to the still drawing.
     pub fn stop_film(&mut self) {
+        self.music.rest();
         self.film = None;
         self.drawing.clock.now = 0.0;
+    }
+
+    /// Takes the track that has just been read, if there is one.
+    fn receive(&mut self, ui: &Ui) {
+        let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if let Some(path) = dropped {
+            self.music.open(ui.ctx(), path);
+        }
+        match self.music.received() {
+            Some(Ok(track)) => self.put_on(ui, track),
+            Some(Err(problem)) => self.note = problem,
+            None => {}
+        }
+    }
+
+    /// Puts a track on, and plays its first bars.
+    pub fn put_on(&mut self, ui: &Ui, track: Track) {
+        self.note.clear();
+        self.music.tempo = track.tempo;
+        self.music.outline = track.outline(OUTLINE);
+        // A loop is taken whole. A track begins with its first kick.
+        let from = if track.seconds() < 20.0 { 0.0 } else { track.first_kick() };
+        self.drawing.excerpt = Some(Excerpt { track: Arc::new(track), from });
+        self.set_bars(4);
+        self.changed();
+        if !self.film.as_ref().is_some_and(|f| f.runs) {
+            self.toggle_film(ui);
+        }
+        if let Some(film) = &mut self.film {
+            film.now = 0.0;
+        }
+    }
+
+    pub fn take_off(&mut self) {
+        self.drawing.excerpt = None;
+        self.music.rest();
+        self.length = (self.length * 2.0).round().clamp(2.0, 120.0) / 2.0;
+        self.changed();
+    }
+
+    /// Loops this many bars from where the excerpt begins, or all that is left
+    /// of the track with 0.
+    pub fn set_bars(&mut self, bars: u32) {
+        let Some(excerpt) = &self.drawing.excerpt else {
+            return;
+        };
+        self.music.bars = bars;
+        let left = (excerpt.track.seconds() - excerpt.from).max(1.0);
+        let length = bars as f32 * 240.0 / self.music.tempo;
+        self.length = if bars == 0 { left } else { length.min(left.max(4.0)) };
+    }
+
+    /// Moves the beginning of the excerpt.
+    pub fn start_at(&mut self, from: f32) {
+        if let Some(excerpt) = &mut self.drawing.excerpt
+            && excerpt.from != from
+        {
+            excerpt.from = from.max(0.0);
+            self.set_bars(self.music.bars);
+            self.changed();
+            if let Some(film) = &mut self.film {
+                film.now = 0.0;
+            }
+        }
     }
 
     /// Moves the clock on, and shows the frame that it is time for.
@@ -267,8 +350,14 @@ impl App {
             return;
         };
         if film.runs {
-            film.now = (film.now + ui.input(|i| i.stable_dt).min(0.2)).rem_euclid(self.length);
+            let excerpt = self.drawing.excerpt.as_ref();
+            film.now = match self.music.play(excerpt, self.length, film.now) {
+                Some(heard) => heard,
+                None => (film.now + ui.input(|i| i.stable_dt).min(0.2)).rem_euclid(self.length),
+            };
             ui.ctx().request_repaint();
+        } else {
+            self.music.rest();
         }
         film.now = film.now.min(self.length);
         self.drawing.clock = Clock { now: film.now, length: self.length };
@@ -335,6 +424,16 @@ impl App {
         }
         self.playing = true;
         self.rack.start(&self.patch);
+        // A mark made with this very patch is still in its hands.
+        let own = |m: &Mark| match &m.patch {
+            Some(patch) => *patch == self.patch,
+            None => Patch::from_settings(&m.settings) == *self.patch,
+        };
+        self.pending = self.drawing.marks.last().is_some_and(own);
+        if self.pending {
+            // It has to be wet again.
+            self.surface = None;
+        }
     }
 
     pub fn leave_patch(&mut self) {
@@ -370,7 +469,7 @@ impl App {
         let clock = self.drawing.clock;
         marks
             .last()
-            .map_or_else(Vec::new, |m| m.expand_at(self.drawing.seed, marks.len() - 1, clock))
+            .map_or_else(Vec::new, |m| m.expand_at(self.drawing.scene(clock), marks.len() - 1))
     }
 
     /// Lets the last mark dry: it no longer follows the patch.
@@ -394,7 +493,9 @@ impl App {
         };
         let clock = self.drawing.clock;
         let runs = self.film.as_ref().is_some_and(|f| f.runs);
-        let live = Live { now, clock, runs, seed: self.drawing.seed };
+        let excerpt = self.drawing.excerpt.clone();
+        let follows = self.pending;
+        let live = Live { now, clock, runs, follows, seed: self.drawing.seed, excerpt };
         let mut patch = (*self.patch).clone();
         let answer = self.rack.show(ui, canvas, &mut patch, &live, &self.settings);
         self.repatch(patch);
@@ -481,7 +582,11 @@ impl App {
     pub fn new_sheet(&mut self) {
         // The background is a setting of the table, not of the sheet.
         self.pending = false;
-        self.drawing = Drawing { paper: self.drawing.paper, ..Drawing::default() };
+        self.drawing = Drawing {
+            paper: self.drawing.paper,
+            excerpt: self.drawing.excerpt.take(),
+            ..Drawing::default()
+        };
         self.surface = None;
         self.changed();
         self.note = String::new();
@@ -490,6 +595,7 @@ impl App {
     pub fn open_export(&mut self, ui: &Ui) {
         // Nothing is drawn meanwhile, so nothing needs to be heard.
         self.ear = None;
+        self.music.rest();
         let size = self.canvas.size();
         let mut habits = self.habits.clone();
         // What is on the sheet is what is exported: a film while it runs, and
@@ -581,7 +687,7 @@ impl App {
             }
             let start = std::time::Instant::now();
             let shapes =
-                preview.expand_at(self.drawing.seed, self.drawing.marks.len(), self.drawing.clock);
+                preview.expand_at(self.drawing.scene(self.drawing.clock), self.drawing.marks.len());
             surface.show_wet(&shapes);
             self.heavy |= start.elapsed().as_millis() > 30;
         }
@@ -626,7 +732,8 @@ impl App {
         let d = &self.drawing;
         let dry = d.marks.len() - usize::from(self.pending);
         let marks = d.marks.iter().enumerate().take(dry);
-        let shapes: Vec<Shape> = marks.flat_map(|(i, m)| m.expand_at(d.seed, i, d.clock)).collect();
+        let shapes: Vec<Shape> =
+            marks.flat_map(|(i, m)| m.expand_at(d.scene(d.clock), i)).collect();
         self.surface = Surface::new(ui.ctx(), pixels, scale, d.paper, &shapes);
         if self.pending {
             let shapes = self.last_shapes();
@@ -708,6 +815,7 @@ impl eframe::App for App {
             return;
         }
         self.keys(ui);
+        self.receive(ui);
         self.listen(ui);
         self.show_canvas(ui);
     }
