@@ -492,7 +492,9 @@ impl ExportScreen {
                     },
                 );
                 row(ui, "Duration", |ui| {
-                    ui.add(Slider::new(seconds, 1.0..=longest).suffix(" s").fixed_decimals(1));
+                    // Not rounded to a tenth: bars of music would lose their beat.
+                    let slider = Slider::new(seconds, 1.0..=longest).suffix(" s");
+                    ui.add(slider.min_decimals(1).max_decimals(3));
                 });
                 row(ui, "Rate", |ui| {
                     ui.add(Slider::new(rate, 5..=60).suffix(" fps"));
