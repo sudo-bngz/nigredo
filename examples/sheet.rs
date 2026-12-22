@@ -1,6 +1,7 @@
 //! Draws the tools with made-up gestures.
 //! `cargo run --release --example sheet -- 7 docs/sheet.png`
 
+use nigredo::export::{Area, Options};
 use nigredo::geometry::pt;
 use nigredo::{Drawing, Mark, Sample, Settings, Tool, export};
 
@@ -60,5 +61,10 @@ fn main() -> std::io::Result<()> {
         });
         drawing.marks.push(Mark { settings, samples, centre });
     }
-    std::fs::write(out, export::png(&drawing, (5.0 * CELL, 3.0 * CELL))?)
+    let sheet = (5.0 * CELL, 3.0 * CELL);
+    let options = Options { width: 3000, height: 1800, ..Options::default() };
+    let source = export::area(&drawing, sheet, Area::Sheet);
+    let png = export::encode(&drawing, source, &options, &mut |_| true)
+        .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+    std::fs::write(out, png)
 }

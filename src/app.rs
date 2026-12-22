@@ -5,9 +5,10 @@ use eframe::egui::{
     Rect, Sense, TouchPhase, Ui, ViewportCommand,
 };
 use nigredo::geometry::pt;
-use nigredo::{Colour, Drawing, Ink, Mark, Sample, Settings, Tool, export};
+use nigredo::{Colour, Drawing, Ink, Mark, Sample, Settings, Tool};
 
 use crate::ear::Ear;
+use crate::export_screen::{ExportScreen, Habits, Outcome};
 use crate::surface::Surface;
 use crate::toolbar::Affect;
 use crate::{tablet, toolbar};
@@ -24,7 +25,7 @@ m k p        mirror, kaleidoscope, echo
 j q y        displace, glitch, gradient
 c n d        color switcher, sound, blindness
 r            reroll: same gestures, new chance
-e            export svg and png
+e            export: png, jpeg, webp, tiff, gif, svg, pdf
 cmd/ctrl n   clear: new sheet
 tab          hide the toolbar
 h            this help
@@ -57,7 +58,9 @@ pub struct App {
     /// Whether drawing the current mark has become slow.
     heavy: bool,
     last_frame: f64,
-    out: PathBuf,
+    habits: Habits,
+    /// Takes the whole window while it is open.
+    export: Option<ExportScreen>,
     pub note: String,
     pub bar: bool,
     pub help: bool,
@@ -84,7 +87,8 @@ impl App {
             touch_force: None,
             heavy: false,
             last_frame: 0.0,
-            out,
+            habits: Habits::new(out),
+            export: None,
             note: String::new(),
             bar: true,
             help: false,
@@ -161,20 +165,17 @@ impl App {
         if hit(Key::Tab) {
             self.bar = !self.bar;
         }
-        if hit(Key::E) {
-            self.export();
-        }
         // These replace the sheet, so they wait for the hand to lift.
         if self.wet.is_none() {
+            if hit(Key::E) {
+                self.open_export(ui);
+            }
             if hit(Key::R) {
                 self.reroll();
             }
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
                 self.new_sheet();
             }
-        }
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
         }
     }
 
@@ -251,12 +252,29 @@ impl App {
         self.note = String::new();
     }
 
-    pub fn export(&mut self) {
+    pub fn open_export(&mut self, ui: &Ui) {
+        // Nothing is drawn meanwhile, so nothing needs to be heard.
+        self.ear = None;
         let size = self.canvas.size();
-        self.note = match export::save(&self.drawing, (size.x, size.y), &self.out) {
-            Ok(stem) => format!("saved {}.svg .png", stem.display()),
-            Err(e) => format!("not saved: {e}"),
+        let habits = self.habits.clone();
+        self.export = Some(ExportScreen::new(ui, &self.drawing, (size.x, size.y), habits));
+    }
+
+    /// Returns whether the export screen has taken the window.
+    fn show_export(&mut self, ui: &mut Ui) -> bool {
+        let Some(screen) = &mut self.export else {
+            return false;
         };
+        let outcome = screen.show(ui);
+        if !matches!(outcome, Outcome::Stay) {
+            self.habits = screen.habits().clone();
+            self.export = None;
+            ui.ctx().request_repaint();
+        }
+        if let Outcome::Saved(path) = outcome {
+            self.note = format!("saved {}", path.display());
+        }
+        true
     }
 
     fn hand(&mut self, ui: &Ui, hovered: bool) {
@@ -407,6 +425,12 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+        }
+        if self.show_export(ui) {
+            return;
+        }
         self.keys(ui);
         self.listen(ui);
         self.show_canvas(ui);

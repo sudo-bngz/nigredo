@@ -5,18 +5,26 @@ edition = "2024"
 description = "A sketching instrument for the shapeless first stage of an idea"
 repository = "https://github.com/sudo-bngz/nigredo"
 publish = false
+default-run = "nigredo"
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 cpal = "0.18"
 dirs = "6"
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 # Only for the symbols that the colour picker uses.
 egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 epaint_default_fonts = "0.38"
+gif = "0.14"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "tiff", "webp"] }
+jpeg-encoder = "0.7"
+png = "0.18"
 rand_chacha = "0.10"
+rfd = "0.18"
+svg2pdf = { version = "0.13", default-features = false }
+tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw"] }
 tiny-skia = "0.12"
 ttf-parser = "0.25"
+webp-animation = { version = "0.10", features = ["static"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

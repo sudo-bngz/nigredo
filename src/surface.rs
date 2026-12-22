@@ -2,6 +2,7 @@
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use nigredo::geometry::Bounds;
+use nigredo::render::View;
 use nigredo::{Colour, Drawing, Shape, render};
 use tiny_skia::Pixmap;
 
@@ -38,7 +39,7 @@ impl Surface {
     pub fn new(ctx: &Context, pixels: [u32; 2], scale: f32, drawing: &Drawing) -> Option<Self> {
         let mut dry = render::paper(pixels[0], pixels[1], drawing.paper)?;
         let shapes: Vec<_> = drawing.shapes().collect();
-        render::draw(&mut dry, &shapes, drawing.paper, scale);
+        render::draw(&mut dry, &shapes, &View::sheet(drawing.paper, scale));
         let image = ColorImage::from_rgba_premultiplied(
             [pixels[0] as usize, pixels[1] as usize],
             dry.data(),
@@ -64,14 +65,14 @@ impl Surface {
             return;
         };
         self.restore(dirty);
-        render::draw(&mut self.shown, shapes, self.paper, self.scale);
+        render::draw(&mut self.shown, shapes, &View::sheet(self.paper, self.scale));
         self.wet = now;
         self.upload(dirty);
     }
 
     /// Fixes a finished mark for good.
     pub fn dry(&mut self, shapes: &[Shape]) {
-        render::draw(&mut self.dry, shapes, self.paper, self.scale);
+        render::draw(&mut self.dry, shapes, &View::sheet(self.paper, self.scale));
         let dirty = union(self.wet.take(), self.area(shapes));
         if let Some(dirty) = dirty {
             self.restore(dirty);

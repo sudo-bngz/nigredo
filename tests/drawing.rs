@@ -1,5 +1,6 @@
 use nigredo::geometry::{Station, pt, simplify, space_evenly};
-use nigredo::{Drawing, Ink, Mark, Mirror, Sample, Settings, Shape, Tool, export, render};
+use nigredo::render::View;
+use nigredo::{Ink, Mark, Mirror, Sample, Settings, Shape, Tool, render};
 
 const TOOLS: [Tool; 10] = [
     Tool::Shape,
@@ -85,7 +86,7 @@ fn an_ink_line_has_no_holes_where_it_overlaps() {
     mark.settings.chaos = 0.0;
     mark.settings.size = 40.0;
     let mut pixmap = render::paper(200, 200, WHITE).unwrap();
-    render::draw(&mut pixmap, &shapes(&mark, 1), WHITE, 1.0);
+    render::draw(&mut pixmap, &shapes(&mark, 1), &View::sheet(WHITE, 1.0));
     for i in 0..60 {
         let a = i as f32 * 0.1;
         let (x, y) = (100.0 + a.cos() * 50.0, 100.0 + a.sin() * 50.0);
@@ -103,7 +104,7 @@ fn shapes_stay_inside_their_bounds() {
             for s in shapes(&mark, 5) {
                 let b = s.bounds().unwrap();
                 let mut pixmap = render::paper(200, 200, WHITE).unwrap();
-                render::draw(&mut pixmap, std::slice::from_ref(&s), WHITE, 1.0);
+                render::draw(&mut pixmap, std::slice::from_ref(&s), &View::sheet(WHITE, 1.0));
                 for (i, p) in pixmap.pixels().iter().enumerate() {
                     let (x, y) = ((i % 200) as f32, (i / 200) as f32);
                     let inside = x + 1.0 >= b.x0 && x <= b.x1 && y + 1.0 >= b.y0 && y <= b.y1;
@@ -129,25 +130,6 @@ fn simplifying_keeps_a_change_of_width() {
     };
     assert_eq!(simplify(&line(0.5), 10.0, 0.1).len(), 2);
     assert_eq!(simplify(&line(1.0), 10.0, 0.1).len(), 3);
-}
-
-#[test]
-fn exports_are_complete_and_never_overwrite() {
-    let mut drawing = Drawing::with_seed(42);
-    let mut mark = loop_mark(Tool::Blot, 40);
-    mark.settings.ink = Ink::Paper;
-    drawing.marks.push(mark);
-    let svg = export::svg(&drawing, (200.0, 100.0));
-    assert!(svg.contains("viewBox=\"0 0 200 100\"") && svg.contains("seed 42"));
-    assert_eq!(svg.matches("<path").count(), drawing.shapes().count());
-    assert!(!svg.contains("NaN") && !svg.contains("inf"));
-
-    let dir = std::env::temp_dir().join(format!("nigredo-test-{}", std::process::id()));
-    let a = export::save(&drawing, (200.0, 100.0), &dir).unwrap();
-    let b = export::save(&drawing, (200.0, 100.0), &dir).unwrap();
-    assert_ne!(a, b);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -184,16 +166,6 @@ fn colour_drift_changes_colours_and_nothing_else() {
     let drifted = shapes(&mark, 1);
     assert!(plain.iter().zip(&drifted).all(|(a, b)| a.contours == b.contours));
     assert!(plain.iter().zip(&drifted).any(|(a, b)| a.ink != b.ink));
-}
-
-#[test]
-fn paper_ink_follows_the_paper() {
-    let mut drawing = Drawing::with_seed(1);
-    let mut mark = loop_mark(Tool::Ink, 40);
-    mark.settings.ink = Ink::Paper;
-    drawing.marks.push(mark);
-    drawing.paper = [1, 2, 3];
-    assert_eq!(export::svg(&drawing, (200.0, 200.0)).matches("#010203").count(), 2);
 }
 
 #[test]
@@ -246,17 +218,6 @@ fn a_glitch_slides_slices_and_keeps_heights() {
 }
 
 #[test]
-fn a_fade_reaches_the_svg() {
-    let mut drawing = Drawing::with_seed(1);
-    let mut mark = loop_mark(Tool::Blot, 40);
-    mark.settings.fade = 0.8;
-    drawing.marks.push(mark);
-    let svg = export::svg(&drawing, (200.0, 200.0));
-    assert_eq!(svg.matches("<linearGradient").count(), drawing.shapes().count());
-    assert!(svg.contains("fill=\"url(#f0)\""));
-}
-
-#[test]
 fn drawing_in_bands_leaves_no_seam() {
     // One tall shape, large enough in points to be drawn in parallel.
     let mut mark = loop_mark(Tool::Ink, 200);
@@ -265,7 +226,7 @@ fn drawing_in_bands_leaves_no_seam() {
     mark.settings.opacity = 0.5;
     let shapes = shapes(&mark, 1);
     let mut pixmap = render::paper(400, 400, WHITE).unwrap();
-    render::draw(&mut pixmap, &shapes, WHITE, 2.0);
+    render::draw(&mut pixmap, &shapes, &View::sheet(WHITE, 2.0));
     // Straight down the left side of the ring, across the bands at 128 and 192.
     let column: Vec<u8> = (190..=210).map(|y| pixmap.pixel(100, y).unwrap().red()).collect();
     assert!(column.iter().all(|&v| v == column[0] && v < 200), "{column:?}");

@@ -232,8 +232,11 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if reroll.on_hover_text("Same gestures, new chance (R)").clicked() {
         app.reroll();
     }
-    if button(ui, "Export", false, icons::export).on_hover_text("SVG and PNG (E)").clicked() {
-        app.export();
+    if button(ui, "Export", false, icons::export)
+        .on_hover_text("Formats, size, motion (E)")
+        .clicked()
+    {
+        app.open_export(ui);
     }
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if button(ui, "Hide", false, icons::hide).on_hover_text("Tab brings it back").clicked() {
