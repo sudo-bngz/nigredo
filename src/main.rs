@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod ear;
+mod icons;
 mod surface;
 mod tablet;
+mod toolbar;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -58,7 +61,7 @@ fn main() -> ExitCode {
         viewport: ViewportBuilder::default()
             .with_title("nigredo")
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([480.0, 320.0]),
+            .with_min_inner_size([900.0, 480.0]),
         ..Default::default()
     };
     match eframe::run_native(

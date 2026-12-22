@@ -24,12 +24,53 @@ impl Point {
     }
 }
 
-/// A closed outline. A smooth one is drawn as quadratic curves that use the
-/// points as controls and pass through the middle of each side.
+/// An outline. A smooth one is drawn as quadratic curves that use the points as
+/// controls and pass through the middle of each side.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Contour {
     pub points: Vec<Point>,
     pub smooth: bool,
+    pub closed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Move(Point),
+    Line(Point),
+    Curve(Point, Point),
+    Close,
+}
+
+impl Contour {
+    /// The pen movements that draw this contour, the same on screen and in SVG.
+    pub fn steps(&self) -> Vec<Step> {
+        let p = &self.points;
+        let (Some(&first), Some(&last)) = (p.first(), p.last()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(p.len() + 2);
+        match (self.smooth, self.closed) {
+            (true, true) => {
+                out.push(Step::Move(last.lerp(first, 0.5)));
+                out.extend(
+                    (0..p.len()).map(|i| Step::Curve(p[i], p[i].lerp(p[(i + 1) % p.len()], 0.5))),
+                );
+            }
+            (true, false) => {
+                out.push(Step::Move(first));
+                out.extend(p.windows(2).skip(1).map(|w| Step::Curve(w[0], w[0].lerp(w[1], 0.5))));
+                out.push(Step::Line(last));
+            }
+            (false, _) => {
+                out.push(Step::Move(first));
+                out.extend(p[1..].iter().map(|&q| Step::Line(q)));
+            }
+        }
+        if self.closed {
+            out.push(Step::Close);
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,4 +206,30 @@ fn arc(c: Point, r: f32, from: f32, to: f32) -> Vec<Point> {
     let side = 2.0 * (1.0 - (0.1 / r.max(0.2)).min(0.9)).acos();
     let sides = ((to - from) / side.min(PI / 3.0)).ceil().max(1.0) as usize;
     (0..=sides).map(|i| c.polar(from + (to - from) * i as f32 / sides as f32, r)).collect()
+}
+
+/// Moves, turns, flips and scales points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    x: [f32; 3],
+    y: [f32; 3],
+}
+
+impl Placement {
+    /// Everything happens around `centre`; the flips come last.
+    pub fn new(centre: Point, scale: f32, turn: f32, flip: (bool, bool)) -> Self {
+        let (sin, cos) = (turn.sin() * scale, turn.cos() * scale);
+        let fx = if flip.0 { -1.0 } else { 1.0 };
+        let fy = if flip.1 { -1.0 } else { 1.0 };
+        let (a, b, c, d) = (cos * fx, -sin * fx, sin * fy, cos * fy);
+        Self {
+            x: [a, b, centre.x - a * centre.x - b * centre.y],
+            y: [c, d, centre.y - c * centre.x - d * centre.y],
+        }
+    }
+
+    pub fn apply(&self, p: Point) -> Point {
+        let along = |[a, b, c]: [f32; 3]| a * p.x + b * p.y + c;
+        pt(along(self.x), along(self.y))
+    }
 }

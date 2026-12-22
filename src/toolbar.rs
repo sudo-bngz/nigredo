@@ -1,0 +1,542 @@
+//! The toolbar: a row of labelled icons, the Create and Affect menus, and under
+//! them a strip with the options of whatever is active.
+
+use eframe::egui::color_picker::{Alpha, color_picker_color32};
+use eframe::egui::{
+    Align, Align2, Color32, FontId, Frame, Id, Label, Layout, Mesh, Painter, Popup,
+    PopupCloseBehavior, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2,
+    pos2, vec2,
+};
+use nigredo::{Ink, Mirror, Settings, Tool};
+
+use crate::app::App;
+use crate::icons::{self, Icon};
+
+const ROW: f32 = 58.0;
+const STRIP: f32 = 26.0;
+
+const TEXT: Color32 = Color32::from_rgb(24, 24, 24);
+const FAINT: Color32 = Color32::from_rgb(125, 125, 125);
+const EDGE: Color32 = Color32::from_rgb(140, 140, 140);
+const TOP: Color32 = Color32::from_rgb(238, 238, 238);
+const BOTTOM: Color32 = Color32::from_rgb(204, 204, 204);
+const ALERT: Color32 = Color32::from_rgb(170, 40, 30);
+const PRESSED: Color32 = Color32::from_rgb(104, 118, 136);
+
+/// What the menus list: the tool, its icon, its name and its key.
+pub const TOOLS: [(Tool, Icon, &str, &str); 10] = [
+    (Tool::Shape, icons::shape, "Shapes", "F"),
+    (Tool::Speed, icons::speed, "Speed Shapes", "V"),
+    (Tool::Ink, icons::ink, "Ink", "I"),
+    (Tool::Blot, icons::blot, "Blots", "B"),
+    (Tool::Shard, icons::shard, "Shards", "S"),
+    (Tool::Type, icons::letters, "Type Shapes", "L"),
+    (Tool::Web, icons::web, "Web", "W"),
+    (Tool::Roots, icons::roots, "Roots", "G"),
+    (Tool::Bristle, icons::bristle, "Dry Brush", "U"),
+    (Tool::Mic, icons::mic, "Mic Shapes", "A"),
+];
+
+/// The affects that are a number in the settings, and off at its lowest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Affect {
+    Mirror,
+    Kaleidoscope,
+    Echo,
+    Displace,
+    Glitch,
+    Gradient,
+    Switcher,
+    Sound,
+}
+
+const AFFECTS: [(Affect, Icon, &str, &str); 8] = [
+    (Affect::Mirror, icons::mirror, "Mirror", "M"),
+    (Affect::Kaleidoscope, icons::kaleidoscope, "Kaleidoscope", "K"),
+    (Affect::Echo, icons::echo, "Echo", "P"),
+    (Affect::Displace, icons::displace, "Displace", "J"),
+    (Affect::Glitch, icons::glitch, "Glitch", "Q"),
+    (Affect::Gradient, icons::gradient, "Gradient", "Y"),
+    (Affect::Switcher, icons::switcher, "Color Switcher", "C"),
+    (Affect::Sound, icons::sound, "Sound", "N"),
+];
+
+impl Affect {
+    fn is_on(self, s: &Settings) -> bool {
+        match self {
+            Self::Mirror => s.mirror != Mirror::Off,
+            Self::Kaleidoscope => s.folds > 1,
+            Self::Echo => s.echoes > 0,
+            Self::Displace => s.bend > 0.0,
+            Self::Glitch => s.glitch > 0.0,
+            Self::Gradient => s.fade > 0.0,
+            Self::Switcher => s.drift > 0.0,
+            Self::Sound => s.sound > 0.0,
+        }
+    }
+
+    pub fn toggle(self, s: &mut Settings) {
+        let on = !self.is_on(s);
+        let amount = |value: f32| if on { value } else { 0.0 };
+        match self {
+            Self::Mirror => s.mirror = if on { Mirror::LeftRight } else { Mirror::Off },
+            Self::Kaleidoscope => s.folds = if on { 6 } else { 1 },
+            Self::Echo => s.echoes = if on { 4 } else { 0 },
+            Self::Displace => s.bend = amount(0.4),
+            Self::Glitch => s.glitch = amount(0.4),
+            Self::Gradient => s.fade = amount(1.0),
+            Self::Switcher => s.drift = amount(0.4),
+            Self::Sound => s.sound = amount(0.8),
+        }
+    }
+}
+
+/// Draws over the top of `canvas` and returns the height it took.
+pub fn show(app: &mut App, ui: &mut Ui, canvas: Rect) -> f32 {
+    let row = Rect::from_min_size(canvas.min, vec2(canvas.width(), ROW));
+    let units = units(app);
+    let (places, lines) = arrange(ui, &units, canvas.width() - 24.0);
+    let strip = Rect::from_min_size(row.left_bottom(), vec2(canvas.width(), lines as f32 * STRIP));
+    ui.painter().add(gradient(row));
+    ui.painter().rect_filled(strip, 0.0, Color32::from_rgb(222, 222, 222));
+    for y in [row.bottom(), strip.bottom()] {
+        ui.painter().hline(canvas.x_range(), y, Stroke::new(1.0, EDGE));
+    }
+    let left = Layout::left_to_right(Align::Center);
+    ui.scope_builder(UiBuilder::new().max_rect(row.shrink2(vec2(8.0, 0.0))).layout(left), |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        buttons(app, ui);
+    });
+    for (unit, at) in units.into_iter().zip(places) {
+        let corner = strip.min + vec2(12.0, 0.0) + at;
+        let place = Rect::from_min_max(corner, pos2(strip.right() - 12.0, corner.y + STRIP));
+        let builder = UiBuilder::new().max_rect(place).layout(left).id_salt(unit);
+        let mut child = ui.new_child(builder);
+        child.spacing_mut().item_spacing.x = 8.0;
+        options(app, &mut child, unit);
+        let width = child.min_rect().width();
+        let id = width_id(unit);
+        if ui.data(|d| d.get_temp(id)) != Some(width) {
+            ui.data_mut(|d| d.insert_temp(id, width));
+            ui.ctx().request_repaint();
+        }
+    }
+    ROW + strip.height()
+}
+
+/// A group of options that stays together when the strip wraps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Unit {
+    Tool,
+    Affect(usize),
+    Blindness,
+    Input,
+}
+
+fn units(app: &App) -> Vec<Unit> {
+    let mut units = vec![Unit::Tool];
+    let on = AFFECTS.iter().enumerate().filter(|(_, a)| a.0.is_on(&app.settings));
+    units.extend(on.map(|(i, _)| Unit::Affect(i)));
+    if app.blind {
+        units.push(Unit::Blindness);
+    }
+    if app.ear.is_some() {
+        units.push(Unit::Input);
+    }
+    units
+}
+
+fn width_id(unit: Unit) -> Id {
+    Id::unique("strip").with(unit)
+}
+
+/// Fills lines from left to right, with the widths measured last time.
+fn arrange(ui: &Ui, units: &[Unit], available: f32) -> (Vec<Vec2>, usize) {
+    let (mut x, mut line) = (0.0, 0);
+    let places = units
+        .iter()
+        .map(|&unit| {
+            let width: f32 = ui.data(|d| d.get_temp(width_id(unit))).unwrap_or(150.0);
+            if x > 0.0 && x + width > available {
+                (x, line) = (0.0, line + 1);
+            }
+            let at = vec2(x, line as f32 * STRIP);
+            x += width + 8.0;
+            at
+        })
+        .collect();
+    (places, line + 1)
+}
+
+fn buttons(app: &mut App, ui: &mut Ui) {
+    let line = app.settings.line.is_some();
+    let style = if line { icons::style_line } else { icons::style_fill };
+    if button(ui, "Style", false, style).on_hover_text("Fill or line (O)").clicked() {
+        app.toggle_line();
+    }
+    if button(ui, "Clear", false, icons::clear).on_hover_text("New sheet (Cmd/Ctrl N)").clicked() {
+        app.new_sheet();
+    }
+    field(ui, "Line Weight", 78.0, 55.0, |ui| stepper(ui, &mut app.line_weight));
+    app.sync_line();
+    divider(ui);
+
+    let active = app.active_colour();
+    let wheel = button(ui, "Color", true, |p, r, _| icons::wheel(p, r, active));
+    Popup::menu(&wheel).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.spacing_mut().slider_width = 200.0;
+        let [r, g, b] = app.active_colour();
+        let mut picked = Color32::from_rgb(r, g, b);
+        if color_picker_color32(ui, &mut picked, Alpha::Opaque) {
+            app.set_active_colour([picked.r(), picked.g(), picked.b()]);
+        }
+    });
+    let on_paper = app.settings.ink == Ink::Paper;
+    let (front, back) =
+        if on_paper { (app.drawing.paper, app.colour) } else { (app.colour, app.drawing.paper) };
+    let name = if on_paper { "Background" } else { "Foreground" };
+    let swatch = button(ui, name, false, |p, r, _| icons::swatches(p, r, front, back));
+    if swatch.on_hover_text("Draw with the other colour (X)").clicked() {
+        app.swap_ink();
+    }
+    field(ui, "Opacity", 92.0, 84.0, |ui| slider(ui, 84.0, &mut app.settings.opacity, 0.05..=1.0));
+    divider(ui);
+
+    let current =
+        TOOLS.iter().find(|t| t.0 == app.settings.tool).map_or(icons::shape as Icon, |t| t.1);
+    let create = button(ui, "Create", true, current);
+    Popup::menu(&create).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (tool, icon, name, key) in TOOLS {
+            if item(ui, icon, name, key, app.settings.tool == tool).clicked() {
+                app.settings.tool = tool;
+            }
+        }
+    });
+    let affect = button(ui, "Affect", true, icons::mirror);
+    let menu = Popup::menu(&affect).close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    menu.frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (affect, icon, name, key) in AFFECTS {
+            if item(ui, icon, name, key, affect.is_on(&app.settings)).clicked() {
+                affect.toggle(&mut app.settings);
+            }
+        }
+        if item(ui, icons::blind, "Blindness", "D", app.blind).clicked() {
+            app.blind = !app.blind;
+        }
+    });
+    divider(ui);
+
+    let reroll = button(ui, "Reroll", false, icons::die);
+    if reroll.on_hover_text("Same gestures, new chance (R)").clicked() {
+        app.reroll();
+    }
+    if button(ui, "Export", false, icons::export).on_hover_text("SVG and PNG (E)").clicked() {
+        app.export();
+    }
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if button(ui, "Hide", false, icons::hide).on_hover_text("Tab brings it back").clicked() {
+            app.bar = false;
+        }
+        if button(ui, "Help", false, icons::help).on_hover_text("H").clicked() {
+            app.help = !app.help;
+        }
+        label(ui, &format!("Seed {}", app.drawing.seed));
+    });
+}
+
+fn options(app: &mut App, ui: &mut Ui, unit: Unit) {
+    if unit != Unit::Tool {
+        divider(ui);
+    }
+    match unit {
+        Unit::Tool => tool_options(&mut app.settings, ui),
+        Unit::Affect(i) => affect_options(i, &mut app.settings, ui),
+        Unit::Blindness => title(ui, "Blindness"),
+        Unit::Input => input_options(app, ui),
+    }
+}
+
+fn tool_options(s: &mut Settings, ui: &mut Ui) {
+    let (_, _, name, _) = TOOLS.iter().find(|t| t.0 == s.tool).unwrap_or(&TOOLS[0]);
+    title(ui, name);
+    if matches!(s.tool, Tool::Shape | Tool::Speed | Tool::Mic) {
+        if choice(ui, s.curved, icons::curved).on_hover_text("Curves").clicked() {
+            s.curved = true;
+        }
+        if choice(ui, !s.curved, icons::angular).on_hover_text("Straight segments").clicked() {
+            s.curved = false;
+        }
+        label(ui, "Line Type");
+    }
+    let size = match s.tool {
+        Tool::Shape => "Spikes",
+        Tool::Speed => "Speed",
+        Tool::Ink | Tool::Bristle => "Width",
+        Tool::Web => "Reach",
+        Tool::Mic => "Height",
+        Tool::Blot | Tool::Shard | Tool::Type | Tool::Roots => "Size",
+    };
+    // Square root: fine control where small sizes live.
+    let mut root = s.size.sqrt();
+    slider(ui, 70.0, &mut root, 1.0..=200f32.sqrt());
+    s.size = root * root;
+    label(ui, size);
+    slider(ui, 70.0, &mut s.chaos, 0.0..=1.0);
+    label(ui, "Chaos");
+}
+
+fn affect_options(i: usize, s: &mut Settings, ui: &mut Ui) {
+    let (affect, _, name, _) = AFFECTS[i];
+    title(ui, name);
+    // The ranges start above zero, which would switch the affect off mid-drag.
+    let share = 0.02..=1.0;
+    match affect {
+        Affect::Mirror => {
+            for (axis, name) in
+                [(Mirror::LeftRight, "X"), (Mirror::TopBottom, "Y"), (Mirror::Both, "XY")]
+            {
+                let paint = |p: &Painter, r: Rect, c: Color32| {
+                    p.text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(11.0), c);
+                };
+                if choice(ui, s.mirror == axis, paint).clicked() {
+                    s.mirror = axis;
+                }
+            }
+        }
+        Affect::Kaleidoscope => count(ui, &mut s.folds, 2, 12),
+        Affect::Echo => count(ui, &mut s.echoes, 1, 6),
+        Affect::Displace => slider(ui, 60.0, &mut s.bend, share),
+        Affect::Glitch => slider(ui, 60.0, &mut s.glitch, share),
+        Affect::Gradient => slider(ui, 60.0, &mut s.fade, share),
+        Affect::Switcher => slider(ui, 60.0, &mut s.drift, share),
+        Affect::Sound => slider(ui, 60.0, &mut s.sound, share),
+    }
+}
+
+fn input_options(app: &mut App, ui: &mut Ui) {
+    let name = app.input.clone().unwrap_or_else(|| "Default input".into());
+    let button = ui.add(
+        Label::new(RichText::new(format!("{name} \u{23f7}")).size(11.5).color(TEXT))
+            .selectable(false)
+            .sense(Sense::click()),
+    );
+    if button.clicked() {
+        app.inputs = crate::ear::inputs();
+    }
+    Popup::menu(&button).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let named = app.inputs.iter().cloned().map(Some);
+        let choices: Vec<Option<String>> = std::iter::once(None).chain(named).collect();
+        for choice in choices {
+            let text = choice.as_deref().unwrap_or("Default input");
+            if item(ui, icons::mic, text, "", app.input == choice).clicked() {
+                app.input = choice;
+                // Reopened with the new choice in the next frame.
+                app.ear = None;
+            }
+        }
+    });
+    if let Some(Err(problem)) = &app.ear {
+        ui.add(Label::new(RichText::new(problem).size(11.5).color(ALERT)).truncate());
+        return;
+    }
+    let (r, _) = ui.allocate_exact_size(vec2(70.0, 8.0), Sense::hover());
+    ui.painter().rect_filled(r, 2.0, Color32::from_gray(170));
+    let full = r.with_max_x(r.left() + r.width() * app.level());
+    ui.painter().rect_filled(full, 2.0, PRESSED);
+    let mut stops = app.gain.log2();
+    slider(ui, 60.0, &mut stops, -4.0..=6.0);
+    app.gain = stops.exp2();
+    label(ui, "Gain");
+}
+
+fn title(ui: &mut Ui, text: &str) {
+    ui.add(Label::new(RichText::new(text).size(11.5).color(TEXT).strong()).extend());
+}
+
+fn label(ui: &mut Ui, text: &str) {
+    ui.add(Label::new(RichText::new(text).size(11.5).color(TEXT)).extend());
+}
+
+fn divider(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(9.0, ui.available_height()), Sense::hover());
+    let dots = Shape::dotted_line(
+        &[r.center_top() + vec2(0.0, 5.0), r.center_bottom() - vec2(0.0, 5.0)],
+        Color32::from_gray(130),
+        3.0,
+        0.6,
+    );
+    ui.painter().extend(dots);
+}
+
+/// An icon over its name, with an arrow when it opens a menu.
+fn button(ui: &mut Ui, name: &str, menu: bool, icon: impl Fn(&Painter, Rect, Color32)) -> Response {
+    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.0), TEXT);
+    let size = vec2(text.size().x.max(34.0) + 12.0, ROW - 6.0);
+    let (r, response) = ui.allocate_exact_size(size, Sense::click());
+    if response.is_pointer_button_down_on()
+        || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response))
+    {
+        ui.painter().rect_filled(r, 4.0, Color32::from_black_alpha(40));
+    } else if response.hovered() {
+        ui.painter().rect_filled(r, 4.0, Color32::from_black_alpha(14));
+    }
+    let middle = pos2(r.center().x, r.top() + 18.0);
+    icon(ui.painter(), Rect::from_center_size(middle, Vec2::splat(24.0)), TEXT);
+    if menu {
+        let tip = middle + vec2(19.0, 9.0);
+        ui.painter().add(Shape::convex_polygon(
+            vec![tip + vec2(-3.0, -4.0), tip + vec2(3.0, -4.0), tip],
+            TEXT,
+            Stroke::NONE,
+        ));
+    }
+    let at = pos2(r.center().x - text.size().x / 2.0, r.bottom() - text.size().y - 3.0);
+    ui.painter().galley(at, text, TEXT);
+    response
+}
+
+/// A control in place of an icon, over its name.
+fn field(ui: &mut Ui, name: &str, width: f32, inner: f32, control: impl FnOnce(&mut Ui)) {
+    let (r, _) = ui.allocate_exact_size(vec2(width, ROW - 6.0), Sense::hover());
+    let place = Rect::from_center_size(pos2(r.center().x, r.top() + 18.0), vec2(inner, 24.0));
+    let layout = Layout::left_to_right(Align::Center);
+    // A child, not a scope: a scope would move the row's cursor back inside.
+    control(&mut ui.new_child(UiBuilder::new().max_rect(place).layout(layout).id_salt(name)));
+    let at = pos2(r.center().x, r.bottom() - 3.0);
+    ui.painter().text(at, Align2::CENTER_BOTTOM, name, FontId::proportional(12.0), TEXT);
+}
+
+fn stepper(ui: &mut Ui, value: &mut f32) {
+    ui.spacing_mut().item_spacing.x = 3.0;
+    let (r, drag) = ui.allocate_exact_size(vec2(38.0, 20.0), Sense::drag());
+    *value += drag.drag_delta().x * 0.1;
+    ui.painter().rect(
+        r,
+        0.0,
+        Color32::WHITE,
+        Stroke::new(1.0, EDGE),
+        eframe::egui::StrokeKind::Inside,
+    );
+    let right = r.right_center() - vec2(5.0, 0.0);
+    let number = format!("{:.0}", value.round());
+    ui.painter().text(right, Align2::RIGHT_CENTER, number, FontId::proportional(13.0), TEXT);
+
+    let (r, click) = ui.allocate_exact_size(vec2(14.0, 22.0), Sense::click());
+    ui.painter().rect(
+        r,
+        6.0,
+        Color32::from_gray(248),
+        Stroke::new(1.0, EDGE),
+        eframe::egui::StrokeKind::Inside,
+    );
+    for up in [-1.0, 1.0] {
+        let c = r.center() + vec2(0.0, up * 5.0);
+        let arrow =
+            vec![c + vec2(-3.0, -up * 1.5), c + vec2(3.0, -up * 1.5), c + vec2(0.0, up * 2.5)];
+        ui.painter().add(Shape::convex_polygon(arrow, TEXT, Stroke::NONE));
+    }
+    if click.clicked()
+        && let Some(p) = click.interact_pointer_pos()
+    {
+        *value = value.round() + if p.y < r.center().y { 1.0 } else { -1.0 };
+    }
+    *value = value.clamp(1.0, 60.0);
+}
+
+/// Unlike the stock slider, it never takes the keyboard from the shortcuts.
+fn slider(ui: &mut Ui, width: f32, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    let (r, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
+    let track = r.x_range().shrink(6.0);
+    let (low, high) = (*range.start(), *range.end());
+    if let Some(p) = response.interact_pointer_pos() {
+        let t = ((p.x - track.min) / track.span()).clamp(0.0, 1.0);
+        *value = low + (high - low) * t;
+    }
+    let rail = Rect::from_x_y_ranges(track, r.center().y - 1.5..=r.center().y + 1.5);
+    ui.painter().rect(
+        rail,
+        1.5,
+        Color32::from_gray(170),
+        Stroke::new(0.5, EDGE),
+        eframe::egui::StrokeKind::Outside,
+    );
+    let x = track.min + track.span() * ((*value - low) / (high - low)).clamp(0.0, 1.0);
+    let knob = if response.dragged() { Color32::from_gray(215) } else { Color32::from_gray(250) };
+    ui.painter().circle(
+        pos2(x, r.center().y),
+        6.0,
+        knob,
+        Stroke::new(1.0, Color32::from_gray(100)),
+    );
+}
+
+/// A slider over whole numbers that shows its value.
+fn count(ui: &mut Ui, value: &mut u32, low: u32, high: u32) {
+    let mut exact = *value as f32;
+    slider(ui, 60.0, &mut exact, low as f32..=high as f32);
+    *value = exact.round() as u32;
+    label(ui, &value.to_string());
+}
+
+/// One of a few small exclusive buttons in the strip.
+fn choice(ui: &mut Ui, on: bool, icon: impl Fn(&Painter, Rect, Color32)) -> Response {
+    let (r, response) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::click());
+    let (fill, ink) = if on { (PRESSED, Color32::WHITE) } else { (Color32::from_gray(240), TEXT) };
+    ui.painter().rect(r, 2.0, fill, Stroke::new(1.0, EDGE), eframe::egui::StrokeKind::Inside);
+    icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(16.0)), ink);
+    response
+}
+
+fn menu_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(242, 242, 242, 248))
+        .stroke(Stroke::new(1.0, EDGE))
+        .shadow(eframe::egui::Shadow {
+            offset: [0, 4],
+            blur: 12,
+            spread: 0,
+            color: Color32::from_black_alpha(70),
+        })
+}
+
+fn item(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: bool) -> Response {
+    let font = FontId::proportional(12.5);
+    let text = ui.painter().layout_no_wrap(name.into(), font.clone(), TEXT);
+    let size = vec2((text.size().x + 90.0).max(190.0), 32.0);
+    let (r, response) = ui.allocate_exact_size(size, Sense::click());
+    let lit = response.hovered();
+    let (ink, faint) = if lit { (Color32::WHITE, Color32::WHITE) } else { (TEXT, FAINT) };
+    if lit {
+        ui.painter().rect_filled(r, 0.0, PRESSED);
+    }
+    let middle = r.center().y;
+    let dot = pos2(r.left() + 13.0, middle);
+    ui.painter().circle_stroke(dot, 3.0, Stroke::new(1.0, faint));
+    if on {
+        ui.painter().circle_filled(dot, 3.0, ink);
+    }
+    let place = Rect::from_center_size(pos2(r.left() + 36.0, middle), Vec2::splat(24.0));
+    icon(ui.painter(), place, ink);
+    ui.painter().text(pos2(r.left() + 56.0, middle), Align2::LEFT_CENTER, name, font.clone(), ink);
+    ui.painter().text(pos2(r.right() - 12.0, middle), Align2::RIGHT_CENTER, key, font, faint);
+    response
+}
+
+fn gradient(r: Rect) -> Mesh {
+    let mut mesh = Mesh::default();
+    let corners: [(Pos2, Color32); 4] = [
+        (r.left_top(), TOP),
+        (r.right_top(), TOP),
+        (r.right_bottom(), BOTTOM),
+        (r.left_bottom(), BOTTOM),
+    ];
+    for (at, colour) in corners {
+        mesh.colored_vertex(at, colour);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    mesh
+}

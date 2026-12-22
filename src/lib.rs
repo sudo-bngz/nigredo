@@ -5,6 +5,7 @@
 //! turns it into shapes, drawing its chance from the seed. The same seed gives
 //! the same drawing, and a new seed gives the same gestures a different body.
 
+mod affects;
 pub mod chance;
 pub mod drawing;
 pub mod export;
@@ -15,4 +16,4 @@ pub mod render;
 mod tools;
 
 pub use drawing::Drawing;
-pub use mark::{Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
+pub use mark::{Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};

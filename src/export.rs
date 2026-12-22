@@ -3,6 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::drawing::Drawing;
+use crate::geometry::Step;
+use crate::mark::Colour;
 use crate::render;
 
 /// Pixels per point in exported PNG files.
@@ -25,11 +27,10 @@ pub fn save(drawing: &Drawing, size: (f32, f32), dir: &Path) -> io::Result<PathB
 
 pub fn png(drawing: &Drawing, (width, height): (f32, f32)) -> io::Result<Vec<u8>> {
     let pixels = |v: f32| (v * PNG_SCALE).round() as u32;
-    let mut pixmap = render::paper(pixels(width), pixels(height))
+    let mut pixmap = render::paper(pixels(width), pixels(height), drawing.paper)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the canvas is empty"))?;
-    for shape in drawing.shapes() {
-        render::draw(&mut pixmap, &shape, PNG_SCALE);
-    }
+    let shapes: Vec<_> = drawing.shapes().collect();
+    render::draw(&mut pixmap, &shapes, drawing.paper, PNG_SCALE);
     pixmap.encode_png().map_err(io::Error::other)
 }
 
@@ -37,35 +38,43 @@ pub fn svg(drawing: &Drawing, (width, height): (f32, f32)) -> String {
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
          viewBox=\"0 0 {width} {height}\">\n<desc>nigredo, seed {}</desc>\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#fff\"/>\n",
-        drawing.seed
+         <rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n",
+        drawing.seed,
+        hex(drawing.paper)
     );
-    for shape in drawing.shapes() {
-        out.push_str("<path d=\"");
-        for c in &shape.contours {
-            let Some((&last, &first)) = c.points.last().zip(c.points.first()) else {
-                continue;
-            };
-            // Writing to a String cannot fail.
-            if c.smooth {
-                let start = last.lerp(first, 0.5);
-                let _ = write!(out, "M{:.1} {:.1}", start.x, start.y);
-                for (i, p) in c.points.iter().enumerate() {
-                    let end = p.lerp(c.points[(i + 1) % c.points.len()], 0.5);
-                    let _ = write!(out, "Q{:.1} {:.1} {:.1} {:.1}", p.x, p.y, end.x, end.y);
-                }
-            } else {
-                let _ = write!(out, "M{:.1} {:.1}", first.x, first.y);
-                for p in &c.points[1..] {
-                    let _ = write!(out, "L{:.1} {:.1}", p.x, p.y);
-                }
+    for (id, shape) in drawing.shapes().enumerate() {
+        let solid = hex(shape.ink.on(drawing.paper));
+        // Writing to a String cannot fail.
+        let colour = match shape.fade {
+            Some(f) => {
+                let _ = writeln!(
+                    out,
+                    "<linearGradient id=\"f{id}\" gradientUnits=\"userSpaceOnUse\" \
+                     x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\">\
+                     <stop stop-color=\"{solid}\"/>\
+                     <stop offset=\"1\" stop-color=\"{solid}\" stop-opacity=\"{:.2}\"/>\
+                     </linearGradient>",
+                    f.from.x, f.from.y, f.to.x, f.to.y, f.rest
+                );
+                format!("url(#f{id})")
             }
-            out.push('Z');
+            None => solid,
+        };
+        out.push_str("<path d=\"");
+        for step in shape.contours.iter().flat_map(|c| c.steps()) {
+            let _ = match step {
+                Step::Move(p) => write!(out, "M{:.1} {:.1}", p.x, p.y),
+                Step::Line(p) => write!(out, "L{:.1} {:.1}", p.x, p.y),
+                Step::Curve(c, p) => write!(out, "Q{:.1} {:.1} {:.1} {:.1}", c.x, c.y, p.x, p.y),
+                Step::Close => write!(out, "Z"),
+            };
         }
-        let l = shape.ink.level();
-        let colour = format!("#{l:02x}{l:02x}{l:02x}");
-        let _ = match shape.outline {
-            Some(w) => write!(out, "\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"{w}\""),
+        let _ = match shape.line {
+            Some(w) => write!(
+                out,
+                "\" fill=\"none\" stroke=\"{colour}\" stroke-width=\"{w:.2}\" \
+                 stroke-linecap=\"round\" stroke-linejoin=\"round\""
+            ),
             None => write!(out, "\" fill=\"{colour}\""),
         };
         if shape.opacity < 1.0 {
@@ -75,4 +84,8 @@ pub fn svg(drawing: &Drawing, (width, height): (f32, f32)) -> String {
     }
     out.push_str("</svg>\n");
     out
+}
+
+fn hex([r, g, b]: Colour) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
