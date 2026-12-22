@@ -118,6 +118,12 @@ LFO, Sequencer and Chance run on one of three clocks: **Time** never stops,
 **Stroke** starts again with each mark, and **Length** follows the distance drawn,
 however fast. Color, Move, VCA and Mixer are only found in the rack.
 
+**Presets** has more than fifty patches to start from, in seven families: Ink,
+Growth, Symmetry, Type, Noise, Motion and Music. Choose one, draw, then turn its
+knobs: your last mark follows.
+
+![All the presets, drawn with the same gesture](docs/presets.png)
+
 Patches are saved as `.patch` files.
 
 ### Play

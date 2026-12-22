@@ -6,7 +6,7 @@ use eframe::egui::{
     Rect, Sense, TouchPhase, Ui, ViewportCommand, pos2,
 };
 use nigredo::geometry::{Station, pt};
-use nigredo::patch::Kind;
+use nigredo::patch::{Family, Kind, Preset};
 use nigredo::track::{Excerpt, Track};
 use nigredo::{Clock, Colour, Drawing, Ink, Mark, Patch, Sample, Settings, Shape, Tool};
 
@@ -502,8 +502,28 @@ impl App {
         if let Some(note) = answer.note {
             self.note = note;
         }
+        if let Some(preset) = answer.preset {
+            self.begin(ui, preset);
+        }
         if answer.close {
             self.toggle_rack();
+        }
+    }
+
+    /// Runs the film for a preset that needs it, with music if it needs that.
+    fn begin(&mut self, ui: &Ui, preset: &Preset) {
+        self.note.clear();
+        match preset.family {
+            Family::Music if self.drawing.excerpt.is_none() && !self.music.is_reading() => {
+                self.put_on(ui, Track::groove());
+                self.note = "This is the built-in groove. Music opens a track of yours.".into();
+            }
+            Family::Motion | Family::Music => {
+                if !self.film.as_ref().is_some_and(|f| f.runs) {
+                    self.toggle_film(ui);
+                }
+            }
+            _ => {}
         }
     }
 

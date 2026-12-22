@@ -11,12 +11,21 @@ use eframe::egui::{
     vec2,
 };
 use nigredo::geometry::{Station, pt};
-use nigredo::patch::{self, Group, Input, Kind, Module, PRESETS, Patch, Signal};
+use nigredo::patch::{self, Family, Group, Input, Kind, Module, PRESETS, Patch, Preset, Signal};
 use nigredo::track::Excerpt;
 use nigredo::{Clock, Scene, Settings};
 
 use crate::icons::{self, Icon};
 use crate::toolbar::{FAINT, PRESSED, TEXT, item, menu_frame};
+
+/// How the presets are laid out in their menu.
+const COLUMNS: [&[Family]; 5] = [
+    &[Family::Ink, Family::Type],
+    &[Family::Growth, Family::Noise],
+    &[Family::Symmetry],
+    &[Family::Motion],
+    &[Family::Music],
+];
 
 const HEAD: f32 = 34.0;
 /// The height of a module.
@@ -110,6 +119,8 @@ pub struct Live {
 pub struct Answer {
     pub close: bool,
     pub note: Option<String>,
+    /// The preset that was just chosen.
+    pub preset: Option<&'static Preset>,
 }
 
 pub struct Rack {
@@ -242,12 +253,36 @@ impl Rack {
         });
         let presets = key(ui, "Presets");
         Popup::menu(&presets).frame(menu_frame()).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for preset in PRESETS {
-                if item(ui, icons::cables, preset.name, preset.about, None).clicked() {
-                    *patch = (preset.make)();
-                }
-            }
+            ScrollArea::vertical().max_height(area.top() - 14.0).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for families in COLUMNS {
+                        ui.vertical(|ui| {
+                            ui.set_width(168.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for family in families {
+                                let (r, _) =
+                                    ui.allocate_exact_size(vec2(168.0, 26.0), Sense::hover());
+                                let at = r.left_center() + vec2(12.0, 2.0);
+                                let font = FontId::proportional(11.5);
+                                let name = family.name();
+                                ui.painter().text(at, Align2::LEFT_CENTER, name, font, FAINT);
+                                for preset in PRESETS.iter().filter(|p| p.family == *family) {
+                                    // The icon of the tool it begins with.
+                                    let made = (preset.make)();
+                                    let mut kinds = made.modules.iter().map(|m| m.kind);
+                                    let tool = kinds.find(|k| k.spec().group == Group::Create);
+                                    let picture = tool.map_or(icons::cables as Icon, icon);
+                                    let hit = item(ui, picture, preset.name, "", None);
+                                    if hit.on_hover_text(preset.about).clicked() {
+                                        *patch = made;
+                                        answer.preset = Some(preset);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            });
         });
         if key(ui, "From toolbar").on_hover_text("The tool and affects of the toolbar").clicked() {
             *patch = Patch::from_settings(toolbar);
