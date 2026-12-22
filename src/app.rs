@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Event, FontId, Key, Modifiers, PointerButton, Popup, Pos2,
-    Rect, Sense, TouchPhase, Ui, ViewportCommand, pos2,
+    Rect, Sense, TouchPhase, Ui, ViewportCommand, pos2, vec2,
 };
-use nigredo::geometry::{Station, pt};
+use nigredo::geometry::{Bounds, Station, pt};
 use nigredo::patch::{Family, Kind, Preset};
+use nigredo::render::View;
 use nigredo::track::{Excerpt, Track};
 use nigredo::{Clock, Colour, Drawing, Ink, Mark, Patch, Sample, Settings, Shape, Tool};
 
@@ -15,9 +16,13 @@ use crate::export_screen::{ExportScreen, Habits, Outcome};
 use crate::music::{Music, OUTLINE};
 use crate::projector::Projector;
 use crate::rack::{Live, Rack};
+use crate::sheet::{self, Sheet};
 use crate::surface::Surface;
 use crate::toolbar::Affect;
 use crate::{tablet, toolbar};
+
+/// What is around a sheet that has a format.
+const TABLE: Color32 = Color32::from_rgb(92, 92, 92);
 
 const HELP: &str = "\
 f v i b s    shapes, speed, ink, blots, shards
@@ -33,8 +38,9 @@ c n d        color switcher, sound, blindness
 space        patch: modules and cables
 enter        play and pause
 r            reroll: same gestures, new chance
-e            export: png, jpeg, webp, tiff, gif, svg, pdf
+e            export: pictures, films, outlines
 cmd/ctrl n   clear: new sheet
+z            guides: center, thirds, zones that Instagram covers
 tab          hide the toolbar
 h            this help
 
@@ -64,7 +70,15 @@ pub struct App {
     /// The mark under the hand.
     wet: Option<Mark>,
     surface: Option<Surface>,
+    /// Where the sheet lies in the window.
     canvas: Rect,
+    /// The whole space around it.
+    table: Rect,
+    /// The part of the plane that it shows.
+    place: Bounds,
+    /// Its format, or `None` when it fills the window.
+    pub sheet: Option<Sheet>,
+    pub guides: bool,
     /// The space the toolbar took in the last frame.
     bar_height: f32,
     /// The open audio input, or why it could not be opened.
@@ -123,6 +137,10 @@ impl App {
             wet: None,
             surface: None,
             canvas: Rect::NOTHING,
+            table: Rect::NOTHING,
+            place: Bounds { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 },
+            sheet: None,
+            guides: false,
             bar_height: 0.0,
             ear: None,
             input: None,
@@ -215,6 +233,9 @@ impl App {
         }
         if hit(Key::D) {
             self.blind = !self.blind;
+        }
+        if hit(Key::Z) {
+            self.guides = !self.guides;
         }
         if hit(Key::H) {
             self.help = !self.help;
@@ -366,7 +387,14 @@ impl App {
         }
         let wet = self.wet.as_ref().filter(|_| !self.blind);
         let clock = self.drawing.clock;
-        let frame = film.projector.show(ui.ctx(), &film.copy, clock, wet, sheet.size(), film.runs);
+        let frame = film.projector.show(
+            ui.ctx(),
+            &film.copy,
+            clock,
+            wet,
+            (sheet.size(), self.place),
+            film.runs,
+        );
         if let Some(texture) = frame {
             let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             let place = Rect::from_min_size(sheet.min, sheet.size());
@@ -605,7 +633,8 @@ impl App {
             excerpt: self.drawing.excerpt.take(),
             ..Drawing::default()
         };
-        self.surface = None;
+        // A sheet that had grown to hold everything takes its usual size.
+        self.set_sheet(self.sheet);
         self.changed();
         self.note = String::new();
     }
@@ -614,12 +643,12 @@ impl App {
         // Nothing is drawn meanwhile, so nothing needs to be heard.
         self.ear = None;
         self.music.rest();
-        let size = self.canvas.size();
         let mut habits = self.habits.clone();
+        habits.sheet(self.sheet, self.place);
         // What is on the sheet is what is exported: a film while it runs, and
         // the very frame where it was paused.
         habits.film(self.film.as_ref().is_some_and(|f| f.runs), self.length);
-        self.export = Some(ExportScreen::new(ui, &self.drawing, (size.x, size.y), habits));
+        self.export = Some(ExportScreen::new(ui, &self.drawing, self.place, habits));
     }
 
     /// Returns whether the export screen has taken the window.
@@ -658,14 +687,13 @@ impl App {
                 }
                 Event::PointerButton {
                     pos, button: PointerButton::Primary, pressed: true, ..
-                } if hovered && self.wet.is_none() && self.canvas.contains(pos) => {
+                } if hovered && self.wet.is_none() => {
                     self.settle();
-                    let size = self.canvas.size();
                     self.wet = Some(Mark {
                         settings: self.settings,
                         patch: self.playing.then(|| self.patch.clone()),
                         samples: Vec::new(),
-                        centre: pt(size.x / 2.0, size.y / 2.0),
+                        centre: sheet::centre(self.place),
                     });
                     self.note.clear();
                     self.heavy = false;
@@ -714,7 +742,8 @@ impl App {
     fn sample(&mut self, pos: Pos2, time: f64) {
         let sound = self.level();
         if let Some(mark) = &mut self.wet {
-            let at = pos - self.canvas.min;
+            let zoom = self.canvas.width() / (self.place.x1 - self.place.x0);
+            let at = (pos - self.canvas.min) / zoom + vec2(self.place.x0, self.place.y0);
             mark.samples.push(Sample {
                 at: pt(at.x, at.y),
                 time: time as f32,
@@ -746,13 +775,13 @@ impl App {
     }
 
     /// Draws everything again, on a sheet of this size.
-    fn redraw(&mut self, ui: &Ui, pixels: [u32; 2], scale: f32) {
+    fn redraw(&mut self, ui: &Ui, pixels: [u32; 2], view: View) {
         let d = &self.drawing;
         let dry = d.marks.len() - usize::from(self.pending);
         let marks = d.marks.iter().enumerate().take(dry);
         let shapes: Vec<Shape> =
             marks.flat_map(|(i, m)| m.expand_at(d.scene(d.clock), i)).collect();
-        self.surface = Surface::new(ui.ctx(), pixels, scale, d.paper, &shapes);
+        self.surface = Surface::new(ui.ctx(), pixels, view, &shapes);
         if self.pending {
             let shapes = self.last_shapes();
             if let Some(surface) = &mut self.surface {
@@ -761,31 +790,85 @@ impl App {
         }
     }
 
+    /// Puts the sheet in the window. One that has a format is seen whole, beside
+    /// the toolbar and the rack; the other one lies under them.
+    fn lay(&mut self, ui: &Ui, table: Rect) {
+        if self.sheet.is_none() {
+            self.canvas = table;
+            self.place.x1 = self.place.x0 + table.width();
+            self.place.y1 = self.place.y0 + table.height();
+            return;
+        }
+        let mut free = table;
+        if self.bar {
+            free.min.y += self.bar_height;
+        }
+        if self.rack_open {
+            free.max.y = self.rack.area(table).top();
+        }
+        let r = sheet::fit(sheet::size(self.place), free.shrink(18.0));
+        // On whole pixels, or the texture would be blurred.
+        let scale = ui.pixels_per_point();
+        let whole = |v: f32| (v * scale).round() / scale;
+        let corner = pos2(whole(r.left()), whole(r.top()));
+        let size = vec2(whole(r.width()), whole(r.height()));
+        self.canvas = Rect::from_min_size(corner, size);
+    }
+
+    /// Gives the sheet a format, or the window with `None`. What is drawn stays
+    /// where it is, around the same centre.
+    pub fn set_sheet(&mut self, sheet: Option<Sheet>) {
+        let centre = sheet::centre(self.place);
+        self.place = match sheet {
+            Some(sheet) => sheet.around(centre, &self.drawing),
+            // The next frame gives it the size of the window.
+            None => {
+                let half = self.table.size() / 2.0;
+                let corner = pt(centre.x - half.x, centre.y - half.y);
+                Bounds { x0: corner.x, y0: corner.y, x1: centre.x + half.x, y1: centre.y + half.y }
+            }
+        };
+        self.sheet = sheet;
+        self.surface = None;
+    }
+
     fn show_canvas(&mut self, ui: &mut Ui) {
-        let (canvas, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+        let (table, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
         // The toolbar floats over the sheet, so hiding it moves nothing.
-        let bar = Rect::from_min_size(canvas.min, egui::vec2(canvas.width(), self.bar_height));
+        let bar = Rect::from_min_size(table.min, vec2(table.width(), self.bar_height));
         // The click that closes a menu must not leave a mark.
         let open = !Popup::is_any_open(ui.ctx())
             && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
-                canvas.contains(p)
+                table.contains(p)
                     && !(self.bar && bar.contains(p))
-                    && !(self.rack_open && self.rack.area(canvas).expand(4.0).contains(p))
+                    && !(self.rack_open && self.rack.area(table).expand(4.0).contains(p))
                     && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
             });
         // The sheet holds still while the hand is down.
         if self.wet.is_none() {
-            self.canvas = canvas;
+            self.table = table;
+            self.lay(ui, table);
         }
         let scale = ui.pixels_per_point();
-        let pixels = [canvas.width(), canvas.height()].map(|v| (v * scale).round() as u32);
+        let size = self.canvas.size() * scale;
+        let pixels = [size.x, size.y].map(|v| (v.round() as u32).max(1));
+        let view = View {
+            origin: pt(self.place.x0, self.place.y0),
+            scale: pixels[0] as f32 / (self.place.x1 - self.place.x0),
+            paper: Some(self.drawing.paper),
+        };
         if self.film.is_none()
             && self.wet.is_none()
-            && !self.surface.as_ref().is_some_and(|s| s.fits(pixels, scale, self.drawing.paper))
+            && !self.surface.as_ref().is_some_and(|s| s.fits(pixels, &view))
         {
-            self.redraw(ui, pixels, scale);
+            self.redraw(ui, pixels, view);
         }
         self.hand(ui, open);
+        if self.sheet.is_some() {
+            ui.painter().rect_filled(table, 0.0, TABLE);
+            let shade = self.canvas.translate(vec2(0.0, 3.0)).expand(3.0);
+            ui.painter().rect_filled(shade, 3.0, Color32::from_black_alpha(45));
+        }
         self.show_film(ui, self.canvas);
         if let Some(surface) = self.surface.as_ref().filter(|_| self.film.is_none()) {
             let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -793,21 +876,24 @@ impl App {
             let place = Rect::from_min_size(self.canvas.min, size);
             ui.painter().image(surface.texture().id(), place, whole, Color32::WHITE);
         }
+        if self.guides {
+            sheet::guides(ui.painter(), self.canvas, self.sheet);
+        }
         if open && response.contains_pointer() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
         if self.help {
             let galley =
                 ui.painter().layout_no_wrap(HELP.into(), FontId::monospace(13.0), Color32::WHITE);
-            let area = Align2::CENTER_CENTER.anchor_size(canvas.center(), galley.size());
+            let area = Align2::CENTER_CENTER.anchor_size(table.center(), galley.size());
             ui.painter().rect_filled(area.expand(24.0), 4.0, Color32::from_black_alpha(225));
             ui.painter().galley(area.min, galley, Color32::WHITE);
         }
         if self.rack_open {
-            self.show_rack(ui, canvas);
+            self.show_rack(ui, table);
         }
         if self.bar {
-            self.bar_height = toolbar::show(self, ui, canvas);
+            self.bar_height = toolbar::show(self, ui, table);
         }
         if !self.note.is_empty() {
             let galley = ui.painter().layout_no_wrap(
@@ -815,8 +901,8 @@ impl App {
                 FontId::proportional(12.0),
                 Color32::WHITE,
             );
-            let floor = if self.rack_open { self.rack.area(canvas).top() } else { canvas.bottom() };
-            let corner = pos2(canvas.left(), floor) + egui::vec2(18.0, -16.0 - galley.size().y);
+            let floor = if self.rack_open { self.rack.area(table).top() } else { table.bottom() };
+            let corner = pos2(table.left(), floor) + vec2(18.0, -16.0 - galley.size().y);
             let area = Rect::from_min_size(corner, galley.size());
             ui.painter().rect_filled(area.expand(7.0), 4.0, Color32::from_black_alpha(200));
             ui.painter().galley(corner, galley, Color32::WHITE);
