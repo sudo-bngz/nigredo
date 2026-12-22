@@ -42,6 +42,11 @@ pub struct Knob {
 }
 
 impl Knob {
+    /// Whether it only matters while the film runs.
+    pub fn is_flow(&self) -> bool {
+        self.name == FLOW
+    }
+
     /// The value at a position from 0 to 1.
     pub fn value(&self, position: f32) -> f32 {
         let p = position.clamp(0.0, 1.0);
@@ -113,7 +118,12 @@ const CONTROL_OUT: &[Port] = &[port("Out", Signal::Control)];
 
 const LINE_TYPE: &[Switch] = &[Switch { options: &["Curved", "Straight"], rest: 0 }];
 /// What a control is measured along.
-const CLOCK: Switch = Switch { options: &["Time", "Stroke", "Length"], rest: 0 };
+/// "Together" gives the whole drawing the same value: only the film moves it.
+const CLOCK: Switch = Switch { options: &["Time", "Stroke", "Length", "Together"], rest: 0 };
+
+/// How fast a module moves by itself while the film runs. It is the name that
+/// tells such knobs from the others.
+pub const FLOW: &str = "Flow";
 
 /// The knobs that all tools share, with their own name for the first.
 macro_rules! tool_knobs {
@@ -278,14 +288,15 @@ impl Kind {
                 "bent by a slow field",
                 &[
                     knob("Amount", 0.0, 1.0, 0.4, Linear),
-                    fixed("Scale", 0.2, 5.0, 1.0, Exponential)
+                    fixed("Scale", 0.2, 5.0, 1.0, Exponential),
+                    fixed(FLOW, 0.0, 2.0, 0.2, Square)
                 ],
                 &[]
             ),
             Self::Glitch => affect!(
                 "Glitch",
                 "slices out of place",
-                &[knob("Amount", 0.0, 1.0, 0.4, Linear)],
+                &[knob("Amount", 0.0, 1.0, 0.4, Linear), fixed(FLOW, 0.0, 12.0, 3.0, Square)],
                 &[]
             ),
             Self::Gradient => affect!(
@@ -353,7 +364,11 @@ impl Kind {
             Self::Lfo => control!(
                 "LFO",
                 "a slow wave",
-                &[fixed("Rate", 0.1, 20.0, 1.5, Exponential), knob("Phase", 0.0, 1.0, 0.0, Linear)],
+                &[
+                    fixed("Rate", 0.1, 20.0, 1.5, Exponential),
+                    knob("Phase", 0.0, 1.0, 0.0, Linear),
+                    fixed(FLOW, -4.0, 4.0, 0.5, Linear)
+                ],
                 &[Switch { options: &["Sine", "Tri", "Saw", "Square"], rest: 0 }, CLOCK]
             ),
             Self::Sequencer => control!(
@@ -370,19 +385,23 @@ impl Kind {
                     fixed("8", -1.0, 1.0, 0.8, Linear),
                     fixed("Rate", 0.5, 40.0, 8.0, Exponential),
                     fixed("Steps", 1.0, 8.0, 8.0, Whole),
+                    fixed(FLOW, -16.0, 16.0, 4.0, Linear),
                 ],
                 &[Switch { options: &["Step", "Glide"], rest: 0 }, CLOCK]
             ),
             Self::Chance => control!(
                 "Chance",
                 "sample and hold, with a seed",
-                &[fixed("Rate", 0.5, 40.0, 6.0, Exponential)],
+                &[fixed("Rate", 0.5, 40.0, 6.0, Exponential), fixed(FLOW, 0.0, 16.0, 2.0, Square)],
                 &[Switch { options: &["Step", "Glide"], rest: 0 }, CLOCK]
             ),
             Self::Terrain => control!(
                 "Terrain",
                 "depends on where, not when",
-                &[fixed("Scale", 10.0, 800.0, 150.0, Exponential)],
+                &[
+                    fixed("Scale", 10.0, 800.0, 150.0, Exponential),
+                    fixed(FLOW, 0.0, 4.0, 0.5, Square)
+                ],
                 &[]
             ),
             Self::Envelope => control!(
@@ -391,8 +410,10 @@ impl Kind {
                 &[
                     fixed("Attack", 0.01, 5.0, 0.2, Exponential),
                     fixed("Decay", 0.05, 10.0, 1.0, Exponential),
+                    fixed(FLOW, 0.0, 4.0, 0.5, Square),
                 ],
-                &[]
+                // A pulse leaves the start of the stroke and runs along it.
+                &[Switch { options: &["Stroke", "Pulse"], rest: 0 }]
             ),
             Self::Sound => control!("Sound", "how loud the input is", &[], &[]),
             Self::Combine => {

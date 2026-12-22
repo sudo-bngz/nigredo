@@ -120,13 +120,16 @@ const fn preset(name: &'static str, about: &'static str, make: fn() -> Patch) ->
 }
 
 /// The patches offered in the rack.
-pub const PRESETS: [Preset; 6] = [
+pub const PRESETS: [Preset; 9] = [
     preset("Breathing roots", "an LFO swells the roots", breathing),
     preset("Ticker", "a sequencer sets the type", ticker),
     preset("Barbed wire", "a square wave opens a VCA", wire),
     preset("Weather", "a terrain decides where it storms", weather),
     preset("Two hands", "ink and dust, mixed", two_hands),
     preset("Vortex", "a stroke turns as it goes", vortex),
+    preset("Carousel", "press play: it turns for ever", carousel),
+    preset("Jellyfish", "press play: it swims", jellyfish),
+    preset("Fuse", "press play: a spark runs along", fuse),
 ];
 
 fn breathing() -> Patch {
@@ -218,5 +221,66 @@ fn vortex() -> Patch {
     p.wire(envelope, folds, "Turn", 0.5);
     let echo = p.insert(Kind::Echo);
     p.set(echo, "Turn", 12.0);
+    p
+}
+
+fn carousel() -> Patch {
+    let mut p = Patch::ends();
+    let shards = p.insert(Kind::Shard);
+    p.set(shards, "Size", 26.0);
+    let folds = p.insert(Kind::Kaleidoscope);
+    p.set(folds, "Folds", 8.0);
+    // A saw over the full range of the knob is one turn.
+    let saw = p.add(Kind::Lfo);
+    p.turn(saw, 0, 2);
+    p.turn(saw, 1, 3);
+    p.set(saw, "Flow", 0.125);
+    p.wire(saw, folds, "Turn", -0.5);
+    let colour = p.insert(Kind::Colour);
+    let hue = p.add(Kind::Lfo);
+    p.turn(hue, 1, 2);
+    p.set(hue, "Rate", 0.6);
+    p.set(hue, "Flow", 0.25);
+    p.wire(hue, colour, "Hue", 0.2);
+    p
+}
+
+fn jellyfish() -> Patch {
+    let mut p = Patch::ends();
+    let roots = p.insert(Kind::Roots);
+    p.set(roots, "Size", 13.0);
+    p.set(roots, "Chaos", 0.15);
+    let wave = p.add(Kind::Lfo);
+    p.turn(wave, 1, 2);
+    p.set(wave, "Rate", 0.8);
+    p.set(wave, "Flow", 0.5);
+    p.wire(wave, roots, "Size", 0.13);
+    let colour = p.insert(Kind::Colour);
+    p.set(colour, "Hue", 265.0);
+    p.wire(wave, colour, "Hue", 0.12);
+    let bend = p.insert(Kind::Displace);
+    p.set(bend, "Amount", 0.35);
+    p.set(bend, "Flow", 0.35);
+    let folds = p.insert(Kind::Kaleidoscope);
+    p.set(folds, "Folds", 5.0);
+    let echo = p.insert(Kind::Echo);
+    p.set(echo, "Copies", 2.0);
+    p.wire(wave, echo, "Shrink", 0.12);
+    p
+}
+
+fn fuse() -> Patch {
+    let mut p = Patch::ends();
+    let line = p.insert(Kind::Ink);
+    p.set(line, "Width", 4.0);
+    let sparks = p.insert(Kind::Blot);
+    p.set(sparks, "Size", 8.0);
+    p.set(sparks, "Chaos", 0.8);
+    let pulse = p.add(Kind::Envelope);
+    p.turn(pulse, 0, 1);
+    p.set(pulse, "Attack", 0.05);
+    p.set(pulse, "Decay", 0.25);
+    p.set(pulse, "Flow", 0.5);
+    p.wire(pulse, sparks, "Size", 0.28);
     p
 }

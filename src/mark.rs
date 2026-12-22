@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::drawing::Clock;
 use crate::geometry::{Bounds, Contour, Point};
 use crate::patch::{self, Env, Patch};
 
@@ -177,6 +178,11 @@ impl Shape {
 impl Mark {
     /// `index` is the position of the mark in the drawing.
     pub fn expand(&self, seed: u64, index: usize) -> Vec<Shape> {
+        self.expand_at(seed, index, Clock::default())
+    }
+
+    /// The same at another moment of the film.
+    pub fn expand_at(&self, seed: u64, index: usize, clock: Clock) -> Vec<Shape> {
         let s = &self.settings;
         let env = Env {
             ink: s.ink,
@@ -185,11 +191,19 @@ impl Mark {
             centre: self.centre,
             seed,
             mark: index as u64,
+            clock,
         };
         match &self.patch {
             Some(patch) => patch::play(patch, &self.samples, env),
             // The toolbar is only a patch like another.
             None => patch::play(&Patch::from_settings(s), &self.samples, env),
+        }
+    }
+    /// Whether it changes as the clock runs.
+    pub fn moves(&self) -> bool {
+        match &self.patch {
+            Some(patch) => patch.moves(),
+            None => Patch::from_settings(&self.settings).moves(),
         }
     }
 }

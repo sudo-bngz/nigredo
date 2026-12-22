@@ -52,6 +52,27 @@ impl Habits {
     }
 }
 
+impl Habits {
+    /// Turns to a film that runs, or back to a still.
+    pub fn film(&mut self, runs: bool, seconds: f32) {
+        let o = &mut self.options;
+        match &mut o.motion {
+            Motion::Loop { seconds: s, .. } if runs => *s = seconds,
+            motion if runs => *motion = Motion::Loop { seconds, rate: 30 },
+            // A replay or a boil was asked for as such, and stays.
+            motion @ Motion::Loop { .. } => *motion = Motion::Still,
+            _ => {}
+        }
+        if runs && !o.format.is_video() {
+            // Without ffmpeg, WebP is the next best for a film.
+            let video = export::ffmpeg().is_some();
+            o.format = if video { Format::Mp4 } else { Format::WebP };
+        } else if !runs && o.format.is_video() && o.motion == Motion::Still {
+            o.format = Format::Png;
+        }
+    }
+}
+
 pub enum Outcome {
     Stay,
     Close,
@@ -218,6 +239,10 @@ impl ExportScreen {
     }
 
     fn receive(&mut self, ui: &Ui) {
+        if let Some(draft) = self.prover.draft() {
+            let texture = ui.ctx().load_texture("draft", draft, TextureOptions::LINEAR);
+            self.textures = vec![(texture, 0)];
+        }
         let Some(proof) = self.prover.latest() else {
             return;
         };
@@ -282,8 +307,11 @@ impl ExportScreen {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
             for format in Format::ALL {
-                if pill(ui, format.name(), o.format == format, 67.0) {
+                if pill(ui, format.name(), o.format == format, 52.5) {
                     o.format = format;
+                    if format.is_video() && o.motion == Motion::Still {
+                        o.motion = Motion::Loop { seconds: self.drawing.clock.length, rate: 30 };
+                    }
                 }
             }
         });
@@ -295,14 +323,22 @@ impl ExportScreen {
                 Format::WebP => "Smaller than JPEG, with transparency and motion.",
                 Format::Tiff => "Exact. For printers and image editors.",
                 Format::Gif => "Up to 256 colors. Moves everywhere.",
+                Format::Mp4 => "H.264, for Instagram, YouTube and everywhere else.",
+                Format::Mov => "ProRes, for editing. Large files, with transparency.",
                 Format::Svg => "Outlines, sharp at any size. For Illustrator, Figma, a plotter.",
                 Format::Pdf => "Outlines, sharp at any size. For print.",
             },
         );
+        if o.format.is_video() && export::ffmpeg().is_none() {
+            let text = "Needs ffmpeg, which was not found: brew install ffmpeg";
+            ui.label(RichText::new(text).size(11.5).color(ALERT));
+        }
         if o.format == Format::WebP {
             ui.add(check(&mut o.lossless, "Lossless"));
         }
-        if o.format == Format::Jpeg || (o.format == Format::WebP && !o.lossless) {
+        if matches!(o.format, Format::Jpeg | Format::Mp4)
+            || (o.format == Format::WebP && !o.lossless)
+        {
             row(ui, "Quality", |ui| {
                 ui.add(Slider::new(&mut o.quality, 1..=100));
             });
@@ -422,23 +458,46 @@ impl ExportScreen {
         }
         heading(ui, "Motion");
         let o = &mut self.habits.options;
+        let length = self.drawing.clock.length;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            if pill(ui, "Still", o.motion == Motion::Still, 91.0) {
-                o.motion = Motion::Still;
-            }
-            let replays = matches!(o.motion, Motion::Replay { .. });
-            if pill(ui, "Replay", replays, 91.0) && !replays {
-                o.motion = Motion::Replay { seconds: 6.0, rate: 15, hold: 2.0 };
-            }
-            let boils = matches!(o.motion, Motion::Boil { .. });
-            if pill(ui, "Boil", boils, 91.0) && !boils {
-                o.motion = Motion::Boil { seeds: 6, rate: 8 };
+            let now = std::mem::discriminant(&o.motion);
+            for (name, motion) in [
+                ("Still", Motion::Still),
+                ("Loop", Motion::Loop { seconds: length, rate: 30 }),
+                ("Replay", Motion::Replay { seconds: 6.0, rate: 15, hold: 2.0, alive: false }),
+                ("Boil", Motion::Boil { seeds: 6, rate: 8 }),
+            ] {
+                if motion == Motion::Still && o.format.is_video() {
+                    continue;
+                }
+                let on = std::mem::discriminant(&motion) == now;
+                if pill(ui, name, on, 67.0) && !on {
+                    o.motion = motion;
+                }
             }
         });
+        let moves = self.drawing.moves();
         match &mut o.motion {
             Motion::Still => {}
-            Motion::Replay { seconds, rate, hold } => {
+            Motion::Loop { seconds, rate } => {
+                hint(
+                    ui,
+                    if moves {
+                        "The patches run, and the end meets the beginning."
+                    } else {
+                        "Nothing moves in this drawing: plug an LFO in the rack, \
+                         or draw with Displace or Glitch."
+                    },
+                );
+                row(ui, "Duration", |ui| {
+                    ui.add(Slider::new(seconds, 1.0..=60.0).suffix(" s").fixed_decimals(1));
+                });
+                row(ui, "Rate", |ui| {
+                    ui.add(Slider::new(rate, 5..=60).suffix(" fps"));
+                });
+            }
+            Motion::Replay { seconds, rate, hold, alive } => {
                 hint(ui, "The drawing makes itself, gesture after gesture.");
                 row(ui, "Duration", |ui| {
                     ui.add(Slider::new(seconds, 1.0..=30.0).suffix(" s").fixed_decimals(1));
@@ -447,8 +506,11 @@ impl ExportScreen {
                     ui.add(Slider::new(hold, 0.0..=5.0).suffix(" s").fixed_decimals(1));
                 });
                 row(ui, "Rate", |ui| {
-                    ui.add(Slider::new(rate, 5..=30).suffix(" fps"));
+                    ui.add(Slider::new(rate, 5..=60).suffix(" fps"));
                 });
+                if moves {
+                    ui.add(check(alive, "Patches run meanwhile"));
+                }
             }
             Motion::Boil { seeds, rate } => {
                 hint(ui, "The same gestures with several seeds, in a loop.");
@@ -459,6 +521,11 @@ impl ExportScreen {
                     ui.add(Slider::new(rate, 2..=24).suffix(" fps"));
                 });
             }
+        }
+        if o.format.is_video() {
+            row(ui, "Repeat", |ui| {
+                ui.add(Slider::new(&mut o.times, 1..=20).suffix(" ×"));
+            });
         }
     }
 
@@ -534,9 +601,8 @@ impl ExportScreen {
             });
         } else if let Some(texture) = self.current_frame(ui) {
             // The size of the file, so that a small picture is not blown up.
-            let size = self.proof.as_ref().map_or(Vec2::ZERO, |p| {
-                vec2(p.options.width as f32, p.options.height as f32) / ppp
-            });
+            let o = self.proof.as_ref().map_or(&self.habits.options, |p| &p.options);
+            let size = vec2(o.width as f32, o.height as f32) / ppp;
             let room = stage.shrink(28.0).size();
             let shrink = (room.x / size.x).min(room.y / size.y).min(1.0);
             let place = Rect::from_center_size(stage.center(), size * shrink);
@@ -599,9 +665,9 @@ impl ExportScreen {
                 );
                 let motion = options.motion();
                 if motion != Motion::Still {
-                    let ms: u32 = (0..motion.frames()).map(|f| motion.delay(f)).sum();
-                    text +=
-                        &format!("   {} frames, {:.1} s", shown.frames.len(), ms as f32 / 1000.0);
+                    let times = if options.format.is_video() { options.times.max(1) } else { 1 };
+                    let seconds = motion.seconds() * times as f32;
+                    text += &format!("   {} frames, {:.1} s", motion.frames(), seconds);
                 }
                 ui.label(RichText::new(text).size(12.5).color(TEXT));
             }

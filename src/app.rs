@@ -7,10 +7,11 @@ use eframe::egui::{
 };
 use nigredo::geometry::{Station, pt};
 use nigredo::patch::Kind;
-use nigredo::{Colour, Drawing, Ink, Mark, Patch, Sample, Settings, Shape, Tool};
+use nigredo::{Clock, Colour, Drawing, Ink, Mark, Patch, Sample, Settings, Shape, Tool};
 
 use crate::ear::Ear;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
+use crate::projector::Projector;
 use crate::rack::{Live, Rack};
 use crate::surface::Surface;
 use crate::toolbar::Affect;
@@ -28,6 +29,7 @@ m k p        mirror, kaleidoscope, echo
 j q y        displace, glitch, gradient
 c n d        color switcher, sound, blindness
 space        patch: modules and cables
+enter        play and pause
 r            reroll: same gestures, new chance
 e            export: png, jpeg, webp, tiff, gif, svg, pdf
 cmd/ctrl n   clear: new sheet
@@ -35,6 +37,18 @@ tab          hide the toolbar
 h            this help
 
 there is no undo, except for cables";
+
+/// What plays on the sheet.
+pub struct Film {
+    pub runs: bool,
+    /// Seconds since the beginning of the loop.
+    pub now: f32,
+    projector: Projector,
+    /// The drawing as the projector last got it.
+    copy: Arc<Drawing>,
+    /// The drawing has changed since.
+    stale: bool,
+}
 
 pub struct App {
     pub drawing: Drawing,
@@ -75,6 +89,10 @@ pub struct App {
     untouched: Option<Arc<Patch>>,
     /// The last mark is still wet, and follows the patch.
     pending: bool,
+    /// The film: `None` while the sheet is still.
+    pub film: Option<Film>,
+    /// Seconds of a loop.
+    pub length: f32,
     pub note: String,
     pub bar: bool,
     pub help: bool,
@@ -109,6 +127,8 @@ impl App {
             rack: Rack::default(),
             untouched: Some(Arc::default()),
             pending: false,
+            film: None,
+            length: 8.0,
             note: String::new(),
             bar: true,
             help: false,
@@ -189,6 +209,9 @@ impl App {
         if hit(Key::Tab) {
             self.bar = !self.bar;
         }
+        if hit(Key::Enter) {
+            self.toggle_film(ui);
+        }
         if hit(Key::Space) || (self.rack_open && hit(Key::Escape)) {
             self.toggle_rack();
         }
@@ -208,6 +231,67 @@ impl App {
             if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
                 self.new_sheet();
             }
+        }
+    }
+
+    pub fn toggle_film(&mut self, ui: &Ui) {
+        if let Some(film) = &mut self.film {
+            film.runs = !film.runs;
+            return;
+        }
+        self.film = Some(Film {
+            runs: true,
+            now: 0.0,
+            projector: Projector::new(ui.ctx().clone()),
+            copy: Arc::new(self.drawing.clone()),
+            stale: false,
+        });
+        // The projector takes over: the sheet is drawn again when it ends.
+        self.surface = None;
+        if !self.drawing.moves() && !(self.playing && self.patch.moves()) {
+            self.note = "Nothing moves yet: plug an LFO in the rack (Space), \
+                         or draw with Displace or Glitch."
+                .into();
+        }
+    }
+
+    /// Back to the still drawing.
+    pub fn stop_film(&mut self) {
+        self.film = None;
+        self.drawing.clock.now = 0.0;
+    }
+
+    /// Moves the clock on, and shows the frame that it is time for.
+    fn show_film(&mut self, ui: &Ui, sheet: Rect) {
+        let Some(film) = &mut self.film else {
+            return;
+        };
+        if film.runs {
+            film.now = (film.now + ui.input(|i| i.stable_dt).min(0.2)).rem_euclid(self.length);
+            ui.ctx().request_repaint();
+        }
+        film.now = film.now.min(self.length);
+        self.drawing.clock = Clock { now: film.now, length: self.length };
+        if std::mem::take(&mut film.stale) {
+            film.copy = Arc::new(self.drawing.clone());
+        }
+        let wet = self.wet.as_ref().filter(|_| !self.blind);
+        let clock = self.drawing.clock;
+        let frame = film.projector.show(ui.ctx(), &film.copy, clock, wet, sheet.size(), film.runs);
+        if let Some(texture) = frame {
+            let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            let place = Rect::from_min_size(sheet.min, sheet.size());
+            ui.painter().image(texture.id(), place, whole, Color32::WHITE);
+        } else {
+            let [r, g, b] = self.drawing.paper;
+            ui.painter().rect_filled(sheet, 0.0, Color32::from_rgb(r, g, b));
+        }
+    }
+
+    /// Tells the projector that the drawing is no longer the one it has.
+    fn changed(&mut self) {
+        if let Some(film) = &mut self.film {
+            film.stale = true;
         }
     }
 
@@ -271,6 +355,10 @@ impl App {
         if let Some(last) = self.drawing.marks.last_mut() {
             last.patch = Some(self.patch.clone());
         }
+        self.changed();
+        if self.film.is_some() {
+            return;
+        }
         let shapes = self.last_shapes();
         if let Some(surface) = &mut self.surface {
             surface.show_wet(&shapes);
@@ -279,12 +367,15 @@ impl App {
 
     fn last_shapes(&self) -> Vec<Shape> {
         let marks = &self.drawing.marks;
-        marks.last().map_or_else(Vec::new, |m| m.expand(self.drawing.seed, marks.len() - 1))
+        let clock = self.drawing.clock;
+        marks
+            .last()
+            .map_or_else(Vec::new, |m| m.expand_at(self.drawing.seed, marks.len() - 1, clock))
     }
 
     /// Lets the last mark dry: it no longer follows the patch.
     fn settle(&mut self) {
-        if std::mem::take(&mut self.pending) {
+        if std::mem::take(&mut self.pending) && self.film.is_none() {
             let shapes = self.last_shapes();
             if let Some(surface) = &mut self.surface {
                 surface.dry(&shapes);
@@ -301,7 +392,9 @@ impl App {
             sound: self.level(),
             ..Station::default()
         };
-        let live = Live { now, seed: self.drawing.seed };
+        let clock = self.drawing.clock;
+        let runs = self.film.as_ref().is_some_and(|f| f.runs);
+        let live = Live { now, clock, runs, seed: self.drawing.seed };
         let mut patch = (*self.patch).clone();
         let answer = self.rack.show(ui, canvas, &mut patch, &live, &self.settings);
         self.repatch(patch);
@@ -347,6 +440,7 @@ impl App {
             }
             Ink::Paper => self.drawing.paper = colour,
         }
+        self.changed();
     }
 
     /// Opens or closes the audio input to match what is in use.
@@ -380,6 +474,7 @@ impl App {
     pub fn reroll(&mut self) {
         self.drawing.reroll();
         self.surface = None;
+        self.changed();
         self.note.clear();
     }
 
@@ -388,6 +483,7 @@ impl App {
         self.pending = false;
         self.drawing = Drawing { paper: self.drawing.paper, ..Drawing::default() };
         self.surface = None;
+        self.changed();
         self.note = String::new();
     }
 
@@ -395,7 +491,10 @@ impl App {
         // Nothing is drawn meanwhile, so nothing needs to be heard.
         self.ear = None;
         let size = self.canvas.size();
-        let habits = self.habits.clone();
+        let mut habits = self.habits.clone();
+        // What is on the sheet is what is exported: a film while it runs, and
+        // the very frame where it was paused.
+        habits.film(self.film.as_ref().is_some_and(|f| f.runs), self.length);
         self.export = Some(ExportScreen::new(ui, &self.drawing, (size.x, size.y), habits));
     }
 
@@ -481,7 +580,9 @@ impl App {
                 preview.patch = preview.patch.map(|p| Arc::new(p.without(Kind::Echo)));
             }
             let start = std::time::Instant::now();
-            surface.show_wet(&preview.expand(self.drawing.seed, self.drawing.marks.len()));
+            let shapes =
+                preview.expand_at(self.drawing.seed, self.drawing.marks.len(), self.drawing.clock);
+            surface.show_wet(&shapes);
             self.heavy |= start.elapsed().as_millis() > 30;
         }
     }
@@ -504,8 +605,12 @@ impl App {
             return;
         };
         self.drawing.marks.push(mark);
+        self.changed();
         // With the rack open the mark waits, to follow what is done there.
         self.pending = self.rack_open;
+        if self.film.is_some() {
+            return;
+        }
         let shapes = self.last_shapes();
         if let Some(surface) = &mut self.surface {
             if self.pending {
@@ -521,7 +626,7 @@ impl App {
         let d = &self.drawing;
         let dry = d.marks.len() - usize::from(self.pending);
         let marks = d.marks.iter().enumerate().take(dry);
-        let shapes: Vec<Shape> = marks.flat_map(|(i, m)| m.expand(d.seed, i)).collect();
+        let shapes: Vec<Shape> = marks.flat_map(|(i, m)| m.expand_at(d.seed, i, d.clock)).collect();
         self.surface = Surface::new(ui.ctx(), pixels, scale, d.paper, &shapes);
         if self.pending {
             let shapes = self.last_shapes();
@@ -549,13 +654,15 @@ impl App {
         }
         let scale = ui.pixels_per_point();
         let pixels = [canvas.width(), canvas.height()].map(|v| (v * scale).round() as u32);
-        if self.wet.is_none()
+        if self.film.is_none()
+            && self.wet.is_none()
             && !self.surface.as_ref().is_some_and(|s| s.fits(pixels, scale, self.drawing.paper))
         {
             self.redraw(ui, pixels, scale);
         }
         self.hand(ui, open);
-        if let Some(surface) = &self.surface {
+        self.show_film(ui, self.canvas);
+        if let Some(surface) = self.surface.as_ref().filter(|_| self.film.is_none()) {
             let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             let size = surface.texture().resolution_vec2() / scale;
             let place = Rect::from_min_size(self.canvas.min, size);

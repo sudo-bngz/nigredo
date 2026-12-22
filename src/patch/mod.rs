@@ -118,6 +118,16 @@ impl Patch {
         self.modules.iter().any(|m| m.kind == kind && !m.off)
     }
 
+    /// Whether anything in it changes as the film runs.
+    pub fn moves(&self) -> bool {
+        self.modules.iter().any(|m| {
+            let knobs = m.kind.spec().knobs.iter().zip(&m.knobs);
+            let flows = knobs.filter(|(k, _)| k.is_flow()).any(|(k, p)| k.value(*p).abs() >= 0.005);
+            let waits = m.kind == Kind::Envelope && m.switches.first() == Some(&0);
+            flows && !waits && !m.off && self.cables.iter().any(|c| c.from.0 == m.id)
+        })
+    }
+
     pub fn find(&self, kind: Kind) -> Option<Id> {
         self.modules.iter().find(|m| m.kind == kind).map(|m| m.id)
     }

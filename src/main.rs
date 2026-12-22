@@ -4,6 +4,7 @@ mod app;
 mod ear;
 mod export_screen;
 mod icons;
+mod projector;
 mod proof;
 mod rack;
 mod surface;

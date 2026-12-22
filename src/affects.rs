@@ -7,8 +7,15 @@ use crate::chance::hash;
 use crate::geometry::{Bounds, Contour, Point, pt};
 use crate::mark::Fade;
 
-/// Pushes points along a slow noise field, as far as `amount` says at each.
-pub fn bend(contour: &mut Contour, amount: &dyn Fn(Point) -> f32, scale: f32, seed: u64) {
+/// Pushes points along a slow noise field, as far as `amount` says at each. `drift` is
+/// how far the field itself has moved.
+pub fn bend(
+    contour: &mut Contour,
+    amount: &dyn Fn(Point) -> f32,
+    scale: f32,
+    drift: Point,
+    seed: u64,
+) {
     // Long straight sides need points to bend at.
     if !contour.smooth {
         subdivide(contour, 12.0);
@@ -17,7 +24,8 @@ pub fn bend(contour: &mut Contour, amount: &dyn Fn(Point) -> f32, scale: f32, se
         let reach = amount(*p) * 130.0;
         let field = |axis: u64| {
             let read = |size: f32, salt: u64| {
-                noise(p.x / (size * scale), p.y / (size * scale), seed ^ (salt << 40))
+                let (x, y) = (p.x + drift.x, p.y + drift.y);
+                noise(x / (size * scale), y / (size * scale), seed ^ (salt << 40))
             };
             (read(130.0, axis) + read(37.0, axis + 8) * 0.35) * reach
         };
