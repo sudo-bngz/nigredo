@@ -141,6 +141,7 @@ pub fn show(app: &mut App, ui: &mut Ui, canvas: Rect) -> f32 {
 /// A group of options that stays together when the strip wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Unit {
+    Film,
     Tool,
     Patch,
     Affect(usize),
@@ -149,7 +150,11 @@ enum Unit {
 }
 
 fn units(app: &App) -> Vec<Unit> {
-    let mut units = vec![if app.playing { Unit::Patch } else { Unit::Tool }];
+    let mut units = Vec::new();
+    if app.film.is_some() {
+        units.push(Unit::Film);
+    }
+    units.push(if app.playing { Unit::Patch } else { Unit::Tool });
     let on = AFFECTS.iter().enumerate().filter(|(_, a)| !app.playing && a.0.is_on(&app.settings));
     units.extend(on.map(|(i, _)| Unit::Affect(i)));
     if app.blind {
@@ -247,6 +252,12 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if patch.on_hover_text("Rewire it with modules and cables (Space)").clicked() {
         app.toggle_rack();
     }
+    let runs = app.film.as_ref().is_some_and(|f| f.runs);
+    let (name, picture): (_, Icon) =
+        if runs { ("Pause", icons::pause) } else { ("Play", icons::play) };
+    if button(ui, name, false, picture).on_hover_text("Run the patches (Enter)").clicked() {
+        app.toggle_film(ui);
+    }
     divider(ui);
 
     let reroll = button(ui, "Reroll", false, icons::die);
@@ -271,15 +282,46 @@ fn buttons(app: &mut App, ui: &mut Ui) {
 }
 
 fn options(app: &mut App, ui: &mut Ui, unit: Unit) {
-    if !matches!(unit, Unit::Tool | Unit::Patch) {
+    let first = if app.film.is_some() { unit == Unit::Film } else { false };
+    if !first && (app.film.is_some() || !matches!(unit, Unit::Tool | Unit::Patch)) {
         divider(ui);
     }
     match unit {
+        Unit::Film => film_options(app, ui),
         Unit::Tool => tool_options(&mut app.settings, ui),
         Unit::Patch => patch_options(app, ui),
         Unit::Affect(i) => affect_options(i, &mut app.settings, ui),
         Unit::Blindness => title(ui, "Blindness"),
         Unit::Input => input_options(app, ui),
+    }
+}
+
+fn film_options(app: &mut App, ui: &mut Ui) {
+    let Some(film) = &mut app.film else {
+        return;
+    };
+    let before = film.now;
+    slider(ui, 190.0, &mut film.now, 0.0..=app.length);
+    if film.now != before {
+        // Taking the head stops the film, as with a tape.
+        film.runs = false;
+    }
+    let time = format!("{:.1} s", film.now);
+    let (r, _) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::hover());
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, time, FontId::proportional(11.5), TEXT);
+    label(ui, "Loop");
+    let share = film.now / app.length;
+    let mut root = app.length.sqrt();
+    slider(ui, 80.0, &mut root, 1.0..=60f32.sqrt());
+    let length = (root * root * 2.0).round() / 2.0;
+    if length != app.length {
+        // The film stays at the same place in the loop.
+        app.length = length;
+        film.now = share * length;
+    }
+    label(ui, &format!("{:.1} s", app.length));
+    if link(ui, "Stop").on_hover_text("Back to the still drawing").clicked() {
+        app.stop_film();
     }
 }
 

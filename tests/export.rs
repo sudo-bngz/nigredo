@@ -144,7 +144,7 @@ fn the_picture_is_framed_as_asked() {
 #[test]
 fn a_replay_starts_almost_empty_and_ends_on_the_drawing() {
     let d = drawing();
-    let motion = Motion::Replay { seconds: 1.0, rate: 10, hold: 1.0 };
+    let motion = Motion::Replay { seconds: 1.0, rate: 10, hold: 1.0, alive: false };
     for format in [Format::Gif, Format::Png, Format::WebP] {
         let o = Options { motion, lossless: true, dither: false, ..options(format) };
         let bytes = encode(&d, &o);
@@ -214,7 +214,7 @@ fn outlines_are_complete() {
 #[test]
 fn work_can_be_stopped_and_sizes_are_checked() {
     let d = drawing();
-    let motion = Motion::Replay { seconds: 1.0, rate: 10, hold: 0.0 };
+    let motion = Motion::Replay { seconds: 1.0, rate: 10, hold: 0.0, alive: false };
     let o = Options { motion, ..options(Format::Gif) };
     let source = export::area(&d, SHEET, Area::Sheet);
     let mut calls = 0;
@@ -231,7 +231,9 @@ fn work_can_be_stopped_and_sizes_are_checked() {
 fn an_empty_sheet_can_be_exported() {
     let d = Drawing::with_seed(1);
     for format in Format::ALL {
-        for motion in [Motion::Still, Motion::Replay { seconds: 1.0, rate: 5, hold: 0.0 }] {
+        for motion in
+            [Motion::Still, Motion::Replay { seconds: 1.0, rate: 5, hold: 0.0, alive: false }]
+        {
             let o = Options { motion, area: Area::Drawing, transparent: true, ..options(format) };
             assert!(!encode(&d, &o).is_empty(), "{format:?}");
         }

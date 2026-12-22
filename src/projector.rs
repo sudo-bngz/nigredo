@@ -1,0 +1,119 @@
+//! Shows the film on the sheet while it runs.
+//!
+//! Frames are drawn on another thread, one at a time. When they take too long
+//! they get coarser, so that the movement stays fluid and the toolbar answers.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
+
+use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
+use nigredo::film::Stage;
+use nigredo::render::View;
+use nigredo::{Clock, Drawing, Mark};
+
+struct Shot {
+    drawing: Arc<Drawing>,
+    clock: Clock,
+    wet: Option<Mark>,
+    size: [u32; 2],
+    /// Pixels per point.
+    scale: f32,
+}
+
+struct Print {
+    image: ColorImage,
+    seconds: f32,
+}
+
+pub struct Projector {
+    shots: Sender<Shot>,
+    prints: Receiver<Print>,
+    /// A frame is being drawn.
+    busy: bool,
+    texture: Option<TextureHandle>,
+    /// The share of the full resolution that the machine can follow.
+    quality: f32,
+    /// What the last frame asked for shows, to not draw it twice.
+    shown: Option<(Arc<Drawing>, Clock, usize, Vec2, f32)>,
+}
+
+/// Slower than this, frames get coarser.
+const SLOW: f32 = 1.0 / 24.0;
+const FAST: f32 = 1.0 / 60.0;
+
+impl Projector {
+    pub fn new(ctx: Context) -> Self {
+        let (shots, todo) = channel::<Shot>();
+        let (done, prints) = channel();
+        // Ends when the projector is dropped, which closes the channel.
+        std::thread::spawn(move || {
+            let mut stage: Option<(Arc<Drawing>, [u32; 2], Stage)> = None;
+            while let Ok(shot) = todo.recv() {
+                let ready = stage.as_ref().is_some_and(|(d, size, _)| {
+                    Arc::ptr_eq(d, &shot.drawing) && *size == shot.size
+                });
+                if !ready {
+                    let view = View::sheet(shot.drawing.paper, shot.scale);
+                    let [w, h] = shot.size;
+                    stage = Stage::new(shot.drawing.clone(), view, w, h)
+                        .map(|s| (shot.drawing.clone(), shot.size, s));
+                }
+                let Some((_, _, stage)) = &stage else { break };
+                let start = Instant::now();
+                let frame = stage.frame(shot.clock, shot.wet.as_ref());
+                let size = shot.size.map(|v| v as usize);
+                let image = ColorImage::from_rgba_premultiplied(size, frame.data());
+                let seconds = start.elapsed().as_secs_f32();
+                if done.send(Print { image, seconds }).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self { shots, prints, busy: false, texture: None, quality: 1.0, shown: None }
+    }
+
+    /// Asks for this moment, unless a frame is still being drawn. A film at rest
+    /// is shown at full resolution.
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        drawing: &Arc<Drawing>,
+        clock: Clock,
+        wet: Option<&Mark>,
+        sheet: Vec2,
+        runs: bool,
+    ) -> Option<&TextureHandle> {
+        if let Some(print) = self.prints.try_iter().last() {
+            self.busy = false;
+            if print.seconds > SLOW {
+                self.quality = (self.quality * 0.8).max(0.3);
+            } else if print.seconds < FAST {
+                self.quality = (self.quality * 1.1).min(1.0);
+            }
+            let options = TextureOptions::LINEAR;
+            match &mut self.texture {
+                Some(texture) => texture.set(print.image, options),
+                None => self.texture = Some(ctx.load_texture("film", print.image, options)),
+            }
+        }
+        let quality = if runs { self.quality } else { 1.0 };
+        let samples = wet.map_or(0, |m| m.samples.len());
+        let same = self.shown.as_ref().is_some_and(|(d, c, n, s, q)| {
+            Arc::ptr_eq(d, drawing) && *c == clock && *n == samples && *s == sheet
+                // A coarse frame is drawn again once the film rests.
+                && (runs || *q == quality)
+        });
+        if !self.busy && !same {
+            let scale = ctx.pixels_per_point() * quality;
+            let size = sheet * scale;
+            let size = [size.x, size.y].map(|v| (v.round() as u32).max(1));
+            let wet = wet.cloned();
+            let shot = Shot { drawing: drawing.clone(), clock, wet, size, scale };
+            self.busy = self.shots.send(shot).is_ok();
+            self.shown = Some((drawing.clone(), clock, samples, sheet, quality));
+        }
+        self.texture.as_ref()
+    }
+}

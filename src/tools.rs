@@ -304,7 +304,9 @@ fn web(trail: &[Station], d: &Dials, chance: &mut Chance) -> Vec<Body> {
         let chaos = (d.chaos)(here);
         let reach = (d.size)(here) * (1.0 + here.weight * 3.0);
         for before in &stations[i.saturating_sub(MEMORY)..i.saturating_sub(1)] {
-            if before.at.distance(here.at) < reach && chance.unit() < 0.05 + chaos * 0.35 {
+            // Picked in any case: a reach that breathes must not shuffle the rest.
+            let picked = chance.unit() < 0.05 + chaos * 0.35;
+            if picked && before.at.distance(here.at) < reach {
                 tie(before.at);
             }
         }

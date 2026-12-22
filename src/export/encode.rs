@@ -43,12 +43,13 @@ pub fn raster(
         Format::Png => png(drawing, view, o, &mut advance),
         Format::Gif => gif(drawing, view, o, &mut advance),
         Format::WebP => webp(drawing, view, o, &mut advance),
+        Format::Mp4 | Format::Mov => super::video::film(drawing, view, o, &mut advance),
         Format::Svg | Format::Pdf => Err(Error::Failed("not a pixel format".into())),
     }
 }
 
 /// Undoes the premultiplied alpha that drawing works with.
-fn straight(pixmap: &Pixmap) -> Vec<u8> {
+pub(super) fn straight(pixmap: &Pixmap) -> Vec<u8> {
     let mut out = Vec::with_capacity(pixmap.data().len());
     for p in pixmap.pixels() {
         let c = p.demultiply();
@@ -109,9 +110,10 @@ fn tiff(rgba: &[u8], o: &Options) -> Result<Vec<u8>, Error> {
 
 /// One palette for the whole film, or colours would flicker between frames.
 fn shared_palette(drawing: &Drawing, view: &View, o: &Options) -> Result<Palette, Error> {
-    // The finished drawing has every colour that appears on the way.
-    let last = straight(&motion::still(drawing, view, o)?);
-    Ok(Palette::of(&[&last], usize::from(o.colours), o.is_transparent()))
+    let pictures = motion::glimpses(drawing, view, o)?;
+    let pictures: Vec<Vec<u8>> = pictures.iter().map(straight).collect();
+    let pictures: Vec<&[u8]> = pictures.iter().map(Vec::as_slice).collect();
+    Ok(Palette::of(&pictures, usize::from(o.colours), o.is_transparent()))
 }
 
 fn png(

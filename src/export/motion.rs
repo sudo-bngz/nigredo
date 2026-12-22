@@ -1,15 +1,23 @@
 //! Pictures over time.
 
+use std::sync::Arc;
+
 use tiny_skia::Pixmap;
 
 use super::{Error, Options};
-use crate::drawing::Drawing;
+use crate::drawing::{Clock, Drawing};
+use crate::film::Stage;
 use crate::mark::{Mark, Shape};
 use crate::render::{self, View};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Motion {
     Still,
+    /// The patches run for one loop.
+    Loop {
+        seconds: f32,
+        rate: u32,
+    },
     /// The drawing makes itself, gesture after gesture.
     Replay {
         seconds: f32,
@@ -17,6 +25,8 @@ pub enum Motion {
         rate: u32,
         /// How long the finished drawing stays, in seconds.
         hold: f32,
+        /// Whether the patches run meanwhile.
+        alive: bool,
     },
     /// The same gestures under several seeds, in a loop. The line boils.
     Boil {
@@ -29,7 +39,12 @@ impl Motion {
     pub fn frames(self) -> u32 {
         match self {
             Self::Still => 1,
-            Self::Replay { seconds, rate, .. } => ((seconds * rate as f32) as u32).max(2),
+            Self::Loop { seconds, rate } => ((seconds * rate as f32).round() as u32).max(2),
+            Self::Replay { seconds, rate, hold, alive } => {
+                // Alive, the end is a film too rather than one long frame.
+                let seconds = if alive { seconds + hold } else { seconds };
+                ((seconds * rate as f32) as u32).max(2)
+            }
             Self::Boil { seeds, .. } => seeds.max(2),
         }
     }
@@ -38,12 +53,43 @@ impl Motion {
     pub fn delay(self, frame: u32) -> u32 {
         match self {
             Self::Still => 0,
-            Self::Replay { rate, hold, .. } => {
-                let last = frame + 1 == self.frames();
+            Self::Loop { rate, .. } => 1000 / rate.max(1),
+            Self::Replay { rate, hold, alive, .. } => {
+                let last = frame + 1 == self.frames() && !alive;
                 1000 / rate.max(1) + if last { (hold * 1000.0) as u32 } else { 0 }
             }
             Self::Boil { rate, .. } => 1000 / rate.max(1),
         }
+    }
+
+    /// How long it lasts, in seconds.
+    pub fn seconds(self) -> f32 {
+        match self {
+            Self::Loop { seconds, .. } => seconds,
+            Self::Replay { seconds, hold, .. } => seconds + hold,
+            _ => (0..self.frames()).map(|f| self.delay(f)).sum::<u32>() as f32 / 1000.0,
+        }
+    }
+
+    /// Frames per second.
+    pub fn rate(self) -> u32 {
+        match self {
+            Self::Still => 1,
+            Self::Loop { rate, .. } | Self::Replay { rate, .. } | Self::Boil { rate, .. } => {
+                rate.max(1)
+            }
+        }
+    }
+
+    /// The moment of the patches at this frame, if they run.
+    pub fn clock(self, frame: u32) -> Option<Clock> {
+        let length = match self {
+            Self::Loop { seconds, .. } => seconds,
+            Self::Replay { seconds, hold, alive: true, .. } => seconds + hold,
+            _ => return None,
+        };
+        // The frame after the last would be the first one again.
+        Some(Clock { now: length * frame as f32 / self.frames() as f32, length })
     }
 }
 
@@ -55,12 +101,30 @@ pub fn still(drawing: &Drawing, view: &View, o: &Options) -> Result<Pixmap, Erro
     Ok(canvas)
 }
 
+/// A few moments of the film, enough to know its colours.
+pub fn glimpses(drawing: &Drawing, view: &View, o: &Options) -> Result<Vec<Pixmap>, Error> {
+    let motion = o.motion();
+    let frames = motion.frames();
+    if motion.clock(0).is_none() {
+        // The finished drawing has every colour that appears on the way.
+        return Ok(vec![still(drawing, view, o)?]);
+    }
+    (0..6)
+        .filter_map(|i| motion.clock(frames * i / 6))
+        .map(|clock| still(&Drawing { clock, ..drawing.clone() }, view, o))
+        .collect()
+}
+
 fn blank(view: &View, o: &Options) -> Result<Pixmap, Error> {
     match view.paper {
         Some(paper) => render::paper(o.width, o.height, paper),
         None => Pixmap::new(o.width, o.height),
     }
-    .ok_or_else(|| Error::Failed("the picture is too large".into()))
+    .ok_or_else(too_large)
+}
+
+fn too_large() -> Error {
+    Error::Failed("the picture is too large".into())
 }
 
 /// Draws every frame in turn.
@@ -82,6 +146,14 @@ pub fn play(
             }
             Ok(())
         }
+        Motion::Loop { .. } => {
+            let stage = Stage::new(Arc::new(drawing.clone()), *view, o.width, o.height)
+                .ok_or_else(too_large)?;
+            (0..motion.frames()).try_for_each(|frame| {
+                let clock = motion.clock(frame).unwrap_or(drawing.clock);
+                each(frame, &stage.frame(clock, None))
+            })
+        }
         Motion::Replay { .. } => replay(drawing, view, o, each),
     }
 }
@@ -98,36 +170,51 @@ fn replay(
         _ => 0.0,
     };
     let total: f32 = drawing.marks.iter().map(lasts).sum();
-    let frames = o.motion().frames();
+    let motion = o.motion();
+    let (frames, alive) = match motion {
+        Motion::Replay { seconds, hold, alive: true, .. } => {
+            (motion.frames(), Some(seconds / (seconds + hold).max(0.01)))
+        }
+        _ => (motion.frames(), None),
+    };
+    // What is finished is kept, unless it goes on moving.
     let mut dry = blank(view, o)?;
     let (mut done, mut begun) = (0, 0.0);
     for frame in 0..frames {
-        let last = frame + 1 == frames;
+        let clock = motion.clock(frame).unwrap_or(drawing.clock);
         // Starts just after the beginning: an empty first frame shows nothing.
-        let now = total * (frame + 1) as f32 / frames as f32;
+        let share = (frame + 1) as f32 / frames as f32;
+        let share = alive.map_or(share, |drawn| (share / drawn).min(1.0));
+        let now = total * share;
         while let Some(mark) = drawing.marks.get(done) {
-            if !last && begun + lasts(mark) > now {
+            if share < 1.0 && begun + lasts(mark) > now {
                 break;
             }
-            render::draw(&mut dry, &mark.expand(drawing.seed, done), view);
+            if alive.is_none() {
+                render::draw(&mut dry, &mark.expand_at(drawing.seed, done, clock), view);
+            }
             begun += lasts(mark);
             done += 1;
         }
-        match drawing.marks.get(done) {
-            Some(mark) if now > begun => {
-                let start = mark.samples.first().map_or(0.0, |s| s.time);
-                let samples = mark
-                    .samples
-                    .iter()
-                    .copied()
-                    .take_while(|s| s.time - start <= now - begun)
-                    .collect();
-                let part = Mark { samples, ..mark.clone() };
-                let mut wet = dry.clone();
-                render::draw(&mut wet, &part.expand(drawing.seed, done), view);
-                each(frame, &wet)?;
+        let mut shapes = Vec::new();
+        if alive.is_some() {
+            for (i, mark) in drawing.marks.iter().enumerate().take(done) {
+                shapes.extend(mark.expand_at(drawing.seed, i, clock));
             }
-            _ => each(frame, &dry)?,
+        }
+        if let Some(mark) = drawing.marks.get(done).filter(|_| now > begun) {
+            let start = mark.samples.first().map_or(0.0, |s| s.time);
+            let samples = mark.samples.iter().copied();
+            let samples = samples.take_while(|s| s.time - start <= now - begun).collect();
+            let part = Mark { samples, ..mark.clone() };
+            shapes.extend(part.expand_at(drawing.seed, done, clock));
+        }
+        if shapes.is_empty() {
+            each(frame, &dry)?;
+        } else {
+            let mut wet = dry.clone();
+            render::draw(&mut wet, &shapes, view);
+            each(frame, &wet)?;
         }
     }
     Ok(())

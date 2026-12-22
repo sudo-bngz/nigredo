@@ -10,9 +10,9 @@ use eframe::egui::{
     Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2,
     vec2,
 };
-use nigredo::Settings;
 use nigredo::geometry::{Station, pt};
 use nigredo::patch::{self, Group, Input, Kind, Module, PRESETS, Patch, Signal};
+use nigredo::{Clock, Settings};
 
 use crate::icons::{self, Icon};
 use crate::toolbar::{FAINT, PRESSED, TEXT, item, menu_frame};
@@ -94,6 +94,9 @@ struct Pull {
 /// What the screens and the lights show: the hand as it is now.
 pub struct Live {
     pub now: Station,
+    /// The moment of the film.
+    pub clock: Clock,
+    pub runs: bool,
     pub seed: u64,
 }
 
@@ -434,7 +437,7 @@ impl Rack {
             let at = pos2(r.right() - PORT * ((outs - i) as f32 - 0.5) - 2.0, y);
             self.port(ui, patch, Jack::Out(id, i as u8), port.name, at);
             if port.signal == Signal::Control {
-                let value = read(patch, (id, i as u8), &[live.now], 0.0, live.seed)[0];
+                let value = read(patch, (id, i as u8), &[live.now], live)[0];
                 let glow = accent.gamma_multiply(0.15 + 0.85 * value.abs().min(1.0));
                 ui.painter().circle_filled(at + vec2(14.0, -13.0), 2.6, glow);
             }
@@ -494,6 +497,9 @@ impl Rack {
         let top = pos2(r.center().x, r.top() + 5.0);
         ui.painter().text(top, Align2::CENTER_CENTER, knob.name, font, TEXT);
 
+        if knob.is_flow() {
+            flow_mark(ui.painter(), pos2(r.center().x + 18.0, r.top() + 5.0), live.runs);
+        }
         let centre = pos2(r.center().x, r.top() + 29.0);
         let hit = Rect::from_center_size(centre, Vec2::splat(36.0));
         let hit = ui.interact(hit, ident(id, "knob", i), Sense::click_and_drag());
@@ -502,7 +508,7 @@ impl Rack {
             let tint = colour_of(patch, Jack::Out(c.from.0, c.from.1));
             let span = [position - c.amount, position + c.amount].map(|v| v.clamp(0.0, 1.0));
             arc(ui.painter(), centre, 16.0, span[0], span[1], Stroke::new(2.5, tint));
-            let now = read(patch, c.from, &[live.now], 0.0, live.seed)[0];
+            let now = read(patch, c.from, &[live.now], live)[0];
             let now = (position + now * c.amount).clamp(0.0, 1.0);
             ui.painter().circle_filled(centre + needle(now) * 16.0, 2.6, tint);
         }
@@ -557,7 +563,7 @@ impl Rack {
                 // A cable lights up with what runs through it.
                 let glow = match patch.signal_from(c.from) {
                     Some(Signal::Control) => {
-                        read(patch, c.from, &[live.now], 0.0, live.seed)[0].abs().min(1.0)
+                        read(patch, c.from, &[live.now], live)[0].abs().min(1.0)
                     }
                     _ => 0.0,
                 };
@@ -653,8 +659,8 @@ fn colour_of(patch: &Patch, jack: Jack) -> Color32 {
     }
 }
 
-fn read(patch: &Patch, from: (u32, u8), at: &[Station], start: f32, seed: u64) -> Vec<f32> {
-    patch::read_control(patch, from, at, start, seed)
+fn read(patch: &Patch, from: (u32, u8), at: &[Station], live: &Live) -> Vec<f32> {
+    patch::read_control(patch, from, at, 0.0, live.seed, live.clock)
 }
 
 /// Turns a knob with the pointer: up and down, slower with shift, and back to
@@ -724,6 +730,13 @@ fn reading(value: f32) -> String {
     }
 }
 
+/// A small triangle beside the name of a knob that works while the film runs.
+fn flow_mark(p: &Painter, at: Pos2, runs: bool) {
+    let ink = if runs { PRESSED } else { FAINT };
+    let tip = [vec2(-2.5, -3.0), vec2(3.0, 0.0), vec2(-2.5, 3.0)].map(|v| at + v);
+    p.add(Shape::convex_polygon(tip.to_vec(), ink, Stroke::NONE));
+}
+
 fn draw_cable(p: &Painter, a: Pos2, b: Pos2, tint: Color32, glow: f32) {
     // It hangs, more when it is long, but never out of sight.
     let sag = (20.0 + a.distance(b) * 0.2).min(56.0);
@@ -771,7 +784,7 @@ fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
                     Station { at: pt(x, y), ..live.now }
                 })
                 .collect();
-            for (i, v) in read(patch, from, &stations, 0.0, live.seed).into_iter().enumerate() {
+            for (i, v) in read(patch, from, &stations, live).into_iter().enumerate() {
                 let corner = r.min + vec2((i % across) as f32, (i / across) as f32) * step;
                 let cell = Rect::from_min_size(corner, step);
                 p.rect_filled(cell, 0.0, tint.gamma_multiply((v * 0.5 + 0.5) * 0.95));
@@ -793,7 +806,8 @@ fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
             let count = (r.width() / 1.5) as usize;
             // An envelope is shown whole, whatever its length.
             let span = if m.kind == Kind::Envelope {
-                spec.knobs.iter().zip(&m.knobs).map(|(k, p)| k.value(*p)).sum()
+                let knobs = spec.knobs.iter().zip(&m.knobs).filter(|(k, _)| !k.is_flow());
+                knobs.map(|(k, p)| k.value(*p)).sum()
             } else {
                 2.0
             };
@@ -803,7 +817,7 @@ fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
                     Station { time: begin + t, along: t * 400.0, ..live.now }
                 })
                 .collect();
-            let points = read(patch, from, &stations, 0.0, live.seed)
+            let points = read(patch, from, &stations, live)
                 .into_iter()
                 .enumerate()
                 .map(|(i, v)| {

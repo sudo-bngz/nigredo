@@ -36,6 +36,8 @@ struct Job {
 pub struct Prover {
     jobs: Sender<Job>,
     proofs: Receiver<Proof>,
+    /// The first picture of a film, to look at while the rest is made.
+    drafts: Receiver<ColorImage>,
     /// The only job still worth doing.
     wanted: Arc<AtomicU64>,
     progress: Arc<AtomicU32>,
@@ -45,6 +47,7 @@ impl Prover {
     pub fn new(ctx: Context, drawing: Arc<Drawing>) -> Self {
         let (jobs, todo) = channel::<Job>();
         let (done, proofs) = channel();
+        let (sketch, drafts) = channel();
         let wanted = Arc::new(AtomicU64::new(0));
         let progress = Arc::new(AtomicU32::new(0));
         let (current, told) = (wanted.clone(), progress.clone());
@@ -53,6 +56,12 @@ impl Prover {
             while let Ok(job) = todo.recv() {
                 if current.load(Ordering::Relaxed) != job.id {
                     continue;
+                }
+                if job.options.motion() != Motion::Still
+                    && let Ok(first) = first_frame(&drawing, &job)
+                    && sketch.send(first).is_ok()
+                {
+                    ctx.request_repaint();
                 }
                 let result = prove(&drawing, &job, &mut |part| {
                     told.store(part.to_bits(), Ordering::Relaxed);
@@ -70,7 +79,7 @@ impl Prover {
                 ctx.request_repaint();
             }
         });
-        Self { jobs, proofs, wanted, progress }
+        Self { jobs, proofs, drafts, wanted, progress }
     }
 
     /// Drops what was being done and starts on this.
@@ -83,6 +92,10 @@ impl Prover {
 
     pub fn latest(&self) -> Option<Proof> {
         self.proofs.try_iter().last()
+    }
+
+    pub fn draft(&self) -> Option<ColorImage> {
+        self.drafts.try_iter().last()
     }
 
     pub fn progress(&self) -> f32 {
@@ -105,7 +118,11 @@ fn prove(drawing: &Drawing, job: &Job, go_on: &mut dyn FnMut(f32) -> bool) -> Re
     let o = &job.options;
     let bytes = export::encode(drawing, job.source, o, go_on)?;
     if o.motion() != Motion::Still {
-        let frames = film(&bytes, o.format).map_err(failed)?;
+        let frames = if o.format.is_video() {
+            video(&bytes, o)?
+        } else {
+            film(&bytes, o).map_err(failed)?
+        };
         return Ok(Shown { bytes, full: None, frames });
     }
     let full = if o.format.is_vector() {
@@ -128,6 +145,26 @@ fn prove(drawing: &Drawing, job: &Job, go_on: &mut dyn FnMut(f32) -> bool) -> Re
     Ok(Shown { bytes, full: Some(full), frames })
 }
 
+fn first_frame(drawing: &Drawing, job: &Job) -> Result<ColorImage, Error> {
+    let o = &job.options;
+    let shrink = (MOVING_SIDE as f32 / o.width.max(o.height) as f32).min(1.0);
+    let side = |v: u32| ((v as f32 * shrink) as u32).max(1);
+    let picture = Options {
+        format: Format::Png,
+        motion: Motion::Still,
+        width: side(o.width),
+        height: side(o.height),
+        indexed: false,
+        transparent: o.is_transparent(),
+        ..o.clone()
+    };
+    // The film begins at 0, wherever the drawing was paused.
+    let clock = o.motion().clock(0).unwrap_or(drawing.clock);
+    let drawing = Drawing { clock, ..drawing.clone() };
+    let png = export::encode(&drawing, job.source, &picture, &mut |_| true)?;
+    decode(&png, Format::Png).map(|p| on_screen(&p)).map_err(failed)
+}
+
 fn failed(e: image::ImageError) -> Error {
     Error::Failed(e.to_string())
 }
@@ -138,7 +175,9 @@ fn decode(bytes: &[u8], format: Format) -> image::ImageResult<RgbaImage> {
         Format::WebP => image::ImageFormat::WebP,
         Format::Tiff => image::ImageFormat::Tiff,
         Format::Gif => image::ImageFormat::Gif,
-        Format::Png | Format::Svg | Format::Pdf => image::ImageFormat::Png,
+        Format::Png | Format::Mp4 | Format::Mov | Format::Svg | Format::Pdf => {
+            image::ImageFormat::Png
+        }
     };
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     // The default limit is lower than the largest picture we make.
@@ -146,9 +185,32 @@ fn decode(bytes: &[u8], format: Format) -> image::ImageResult<RgbaImage> {
     Ok(reader.decode()?.into_rgba8())
 }
 
-fn film(bytes: &[u8], format: Format) -> image::ImageResult<Vec<(ColorImage, u32)>> {
+/// The longest side of the frames of a film: they all are in memory together, so
+/// a long film is seen smaller.
+fn moving_side(o: &Options) -> u32 {
+    let (w, h) = (o.width.max(1) as f32, o.height.max(1) as f32);
+    let across = w.max(h) / w.min(h);
+    let pixels = 60_000_000.0 / o.motion().frames() as f32;
+    ((pixels * across).sqrt() as u32).clamp(200, MOVING_SIDE)
+}
+
+fn video(bytes: &[u8], o: &Options) -> Result<Vec<(ColorImage, u32)>, Error> {
+    let motion = o.motion();
+    let shrink = (moving_side(o) as f32 / o.width.max(o.height) as f32).min(1.0);
+    let side = |v: u32| ((v as f32 * shrink) as u32).max(2);
+    let size = (side(o.width), side(o.height));
+    let delay = 1000 / motion.rate();
+    // One round is enough, and a held frame is stored as many.
+    let ms: u32 = (0..motion.frames()).map(|f| motion.delay(f)).sum();
+    let frames = export::film_frames(bytes, o.format, size, ms.div_ceil(delay.max(1)))?;
+    let picture = |rgba| RgbaImage::from_raw(size.0, size.1, rgba);
+    Ok(frames.into_iter().filter_map(picture).map(|p| (on_screen(&p), delay)).collect())
+}
+
+fn film(bytes: &[u8], o: &Options) -> image::ImageResult<Vec<(ColorImage, u32)>> {
     let source = Cursor::new(bytes);
-    let frames = match format {
+    let side = moving_side(o);
+    let frames = match o.format {
         Format::Gif => image::codecs::gif::GifDecoder::new(source)?.into_frames(),
         Format::WebP => image::codecs::webp::WebPDecoder::new(source)?.into_frames(),
         _ => image::codecs::png::PngDecoder::new(source)?.apng()?.into_frames(),
@@ -158,7 +220,7 @@ fn film(bytes: &[u8], format: Format) -> image::ImageResult<Vec<(ColorImage, u32
         .map(|frame| {
             let frame: Frame = frame?;
             let (n, d) = frame.delay().numer_denom_ms();
-            Ok((reduce(frame.buffer(), MOVING_SIDE), n / d.max(1)))
+            Ok((reduce(frame.buffer(), side), n / d.max(1)))
         })
         .collect()
 }

@@ -64,6 +64,7 @@ strip below shows the options of whatever is active.
 | `x` | foreground or background color |
 | `t` | opacity: 100, 50 or 15 % |
 | `space` | patch: modules and cables |
+| `enter` | play and pause |
 | `r` | reroll: the same gestures, with new chance |
 | `e` | export |
 | `cmd`/`ctrl` `n` | clear; the sheet is gone unless exported |
@@ -118,6 +119,27 @@ however fast. Color, Move, VCA and Mixer are only found in the rack.
 
 Patches are saved as `.patch` files.
 
+### Play
+
+![Two marks that move: a jellyfish and a spark running along a line](docs/film.webp)
+
+`enter` runs the patches. Waves travel along the strokes, sequencers step, fields
+drift, and you can go on drawing and patching meanwhile.
+
+- **Flow**, the knob with a small triangle, is how fast a module moves by itself.
+  LFO, Sequencer, Chance, Terrain, Envelope, Displace and Glitch have one. At zero
+  the module stands still.
+- The **Together** clock gives the whole drawing the same value, so that it beats
+  as one. With the other clocks the movement runs along the strokes.
+- An Envelope set to **Pulse** sends a spark from the start of the stroke to its end.
+- The strip has the position in the loop and its length. Every Flow is adjusted so
+  that the end of a loop meets its beginning, whatever the length.
+- Paused, the film rests on a frame, which can be drawn on and exported. **Stop**
+  goes back to the still drawing.
+
+Marks made from the toolbar move too, if they have Displace or Glitch. When the
+machine cannot follow, the frames on screen get coarser. Exports never do.
+
 ### Sound
 
 Mic Shapes and Sound listen to an audio input. Choose it in the strip, where
@@ -144,14 +166,23 @@ goes back.
 | WebP | quality or lossless, transparent, can move |
 | TIFF | exact, transparent, LZW or ZIP |
 | GIF | 2 to 256 colors, dither, transparent, can move |
+| MP4 | H.264, for Instagram and everywhere else |
+| MOV | ProRes, for editing, transparent |
 | SVG, PDF | outlines, at any size |
 
 Sizes are in pixels with a print resolution. There are presets for the sheet,
 for Instagram, for screens, for A4 and A3, and for record sleeves and labels.
 Export the whole sheet or only the drawing.
 
-PNG, WebP and GIF can move. **Replay** shows the drawing making itself, gesture
-after gesture. **Boil** loops the same gestures through several seeds.
+MP4 and MOV need [ffmpeg](https://ffmpeg.org) (`brew install ffmpeg`).
+
+Exporting while the film runs gives the film. Exporting while it is paused gives
+that very frame. Three things can move, in MP4, MOV, WebP, GIF and PNG:
+
+- **Loop** runs the patches, and closes without a jump.
+- **Replay** shows the drawing making itself, gesture after gesture. The patches
+  can run meanwhile.
+- **Boil** loops the same gestures through several seeds.
 
 ![A drawing making itself](docs/replay.gif)
 

@@ -5,15 +5,16 @@ mod encode;
 mod motion;
 mod palette;
 mod vector;
+mod video;
 
 use std::path::{Path, PathBuf};
 
 pub use encode::Compression;
 pub use motion::Motion;
+pub use video::{ffmpeg, frames as film_frames};
 
-use crate::drawing::Drawing;
+use crate::drawing::{Clock, Drawing};
 use crate::geometry::{Bounds, pt};
-use crate::mark::Shape;
 use crate::render::View;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,13 +24,26 @@ pub enum Format {
     WebP,
     Tiff,
     Gif,
+    /// H.264, for everywhere.
+    Mp4,
+    /// ProRes, for editing.
+    Mov,
     Svg,
     Pdf,
 }
 
 impl Format {
-    pub const ALL: [Self; 7] =
-        [Self::Png, Self::Jpeg, Self::WebP, Self::Tiff, Self::Gif, Self::Svg, Self::Pdf];
+    pub const ALL: [Self; 9] = [
+        Self::Png,
+        Self::Jpeg,
+        Self::WebP,
+        Self::Tiff,
+        Self::Gif,
+        Self::Mp4,
+        Self::Mov,
+        Self::Svg,
+        Self::Pdf,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -38,6 +52,8 @@ impl Format {
             Self::WebP => "WebP",
             Self::Tiff => "TIFF",
             Self::Gif => "GIF",
+            Self::Mp4 => "MP4",
+            Self::Mov => "MOV",
             Self::Svg => "SVG",
             Self::Pdf => "PDF",
         }
@@ -50,6 +66,8 @@ impl Format {
             Self::WebP => "webp",
             Self::Tiff => "tif",
             Self::Gif => "gif",
+            Self::Mp4 => "mp4",
+            Self::Mov => "mov",
             Self::Svg => "svg",
             Self::Pdf => "pdf",
         }
@@ -60,11 +78,15 @@ impl Format {
     }
 
     pub fn can_move(self) -> bool {
-        matches!(self, Self::Png | Self::WebP | Self::Gif)
+        matches!(self, Self::Png | Self::WebP | Self::Gif) || self.is_video()
+    }
+
+    pub fn is_video(self) -> bool {
+        matches!(self, Self::Mp4 | Self::Mov)
     }
 
     pub fn can_be_transparent(self) -> bool {
-        self != Self::Jpeg
+        !matches!(self, Self::Jpeg | Self::Mp4)
     }
 }
 
@@ -96,7 +118,7 @@ pub struct Options {
     pub area: Area,
     pub fit: Fit,
     pub transparent: bool,
-    /// For JPEG and lossy WebP, `1..=100`.
+    /// For JPEG, MP4 and lossy WebP, `1..=100`.
     pub quality: u8,
     /// For WebP.
     pub lossless: bool,
@@ -111,6 +133,8 @@ pub struct Options {
     /// For TIFF.
     pub compression: Compression,
     pub motion: Motion,
+    /// How many times a video plays its film.
+    pub times: u32,
 }
 
 impl Default for Options {
@@ -131,6 +155,7 @@ impl Default for Options {
             dither: true,
             compression: Compression::Lzw,
             motion: Motion::Still,
+            times: 1,
         }
     }
 }
@@ -138,7 +163,12 @@ impl Default for Options {
 impl Options {
     /// The motion that the format can really show.
     pub fn motion(&self) -> Motion {
-        if self.format.can_move() { self.motion } else { Motion::Still }
+        match self.motion {
+            // A video of a still is a very short one.
+            Motion::Still if self.format.is_video() => Motion::Loop { seconds: 1.0, rate: 30 },
+            motion if self.format.can_move() => motion,
+            _ => Motion::Still,
+        }
     }
 
     pub fn is_transparent(&self) -> bool {
@@ -169,13 +199,23 @@ pub fn area(drawing: &Drawing, sheet: (f32, f32), area: Area) -> Bounds {
     let whole = Bounds { x0: 0.0, y0: 0.0, x1: sheet.0.max(1.0), y1: sheet.1.max(1.0) };
     match area {
         Area::Sheet => whole,
-        Area::Drawing => drawing
-            .shapes()
-            .filter_map(|s| Shape::bounds(&s))
+        Area::Drawing => moments(drawing)
+            .iter()
+            .flat_map(|d| d.shapes().filter_map(|s| s.bounds()).collect::<Vec<_>>())
             .reduce(Bounds::union)
             // A little air, or the ink would touch the edge.
             .map_or(whole, |b| b.grow(8.0)),
     }
+}
+
+/// The drawing at a few moments, if it moves: a frame has to hold them all.
+fn moments(drawing: &Drawing) -> Vec<Drawing> {
+    if !drawing.moves() {
+        return vec![drawing.clone()];
+    }
+    let Clock { length, .. } = drawing.clock;
+    let at = |i: u8| Clock { now: length * f32::from(i) / 12.0, length };
+    (0..12).map(|i| Drawing { clock: at(i), ..drawing.clone() }).collect()
 }
 
 /// How to look at `source` so that it fits the picture.
@@ -204,6 +244,12 @@ pub fn encode(
     let pixels = u64::from(o.width) * u64::from(o.height);
     if pixels == 0 || pixels > MOST_PIXELS || o.width.max(o.height) > LONGEST_SIDE {
         return Err(Error::Failed(format!("{} × {} is too large", o.width, o.height)));
+    }
+    // Videos keep colour for blocks of two pixels, so both sides are even.
+    let even = Options { width: o.width & !1, height: o.height & !1, ..o.clone() };
+    let o = if o.format.is_video() { &even } else { o };
+    if o.width * o.height == 0 {
+        return Err(Error::Failed("a video needs at least two pixels".into()));
     }
     let view = view(drawing, source, o);
     match o.format {

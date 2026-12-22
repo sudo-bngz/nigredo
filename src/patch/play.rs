@@ -7,6 +7,7 @@ use std::rc::Rc;
 use super::{Id, Input, Kind, Module, Patch};
 use crate::affects;
 use crate::chance::{Chance, hash};
+use crate::drawing::Clock;
 use crate::geometry::{Contour, Placement, Point, Station};
 use crate::mark::{Fade, Ink, Shape};
 use crate::pen;
@@ -24,6 +25,7 @@ pub struct Env {
     pub seed: u64,
     /// The position of the mark in the drawing.
     pub mark: u64,
+    pub clock: Clock,
 }
 
 /// A shape on its way through the patch.
@@ -71,9 +73,17 @@ pub fn read_control(
     at: &[Station],
     start: f32,
     seed: u64,
+    clock: Clock,
 ) -> Vec<f32> {
-    let env =
-        Env { ink: Ink::Paper, opacity: 1.0, line: None, centre: Point::default(), seed, mark: 0 };
+    let env = Env {
+        ink: Ink::Paper,
+        opacity: 1.0,
+        line: None,
+        centre: Point::default(),
+        seed,
+        mark: 0,
+        clock,
+    };
     let mut player = Player::new(patch, env, Vec::new());
     player.start = start;
     at.iter().map(|at| player.control(from, at)).collect()
@@ -115,8 +125,24 @@ impl<'a> Player<'a> {
             0 => at.time,
             1 => at.time - self.start,
             // A hand covers some 400 points in an ordinary second.
-            _ => at.along / 400.0,
+            2 => at.along / 400.0,
+            _ => 0.0,
         }
+    }
+
+    /// The speed at which a module moves by itself.
+    fn flow(&self, m: &Module) -> f32 {
+        let knobs = m.kind.spec().knobs;
+        let flow = knobs.iter().position(|k| k.is_flow());
+        flow.map_or(0.0, |i| knobs[i].value(m.knobs.get(i).copied().unwrap_or(0.0)))
+    }
+
+    /// Where a field has drifted, going at `speed` along a circle: that is the
+    /// way for it to always move on and still come back.
+    fn drift(&self, speed: f32) -> Point {
+        let radius = speed * self.env.clock.length / std::f32::consts::TAU;
+        let angle = self.env.clock.share() * std::f32::consts::TAU;
+        Point { x: (angle.cos() - 1.0) * radius, y: angle.sin() * radius }
     }
 
     fn control(&self, (id, out): (Id, u8), at: &Station) -> f32 {
@@ -135,8 +161,9 @@ impl<'a> Player<'a> {
             Kind::Hand => at.speed / (at.speed + 600.0),
             Kind::Sound => at.sound,
             Kind::Lfo => {
-                let turns =
-                    self.clock(self.switch(m, 1), at) * self.knob(m, 0, at) + self.knob(m, 1, at);
+                let turns = self.clock(self.switch(m, 1), at) * self.knob(m, 0, at)
+                    + self.knob(m, 1, at)
+                    - self.env.clock.turns(self.flow(m));
                 let p = turns.rem_euclid(1.0);
                 match self.switch(m, 0) {
                     0 => (p * std::f32::consts::TAU).sin(),
@@ -152,22 +179,35 @@ impl<'a> Player<'a> {
                 }
             }
             Kind::Sequencer => {
-                let beat = self.clock(self.switch(m, 1), at) * self.knob(m, 8, at);
                 let steps = self.knob(m, 9, at).max(1.0) as i64;
+                // It moves by whole rounds, or the loop would end on another step.
+                let gone = self.env.clock.turns(self.flow(m) / steps as f32) * steps as f32;
+                let beat = self.clock(self.switch(m, 1), at) * self.knob(m, 8, at) - gone;
                 let step = |k: i64| self.knob(m, k.rem_euclid(steps) as usize, at);
                 held(beat, self.switch(m, 0) == 1, step)
             }
             Kind::Chance => {
                 let beat = self.clock(self.switch(m, 1), at) * self.knob(m, 0, at);
-                held(beat, self.switch(m, 0) == 1, |k| hash(k, 0, seed) * 2.0 - 1.0)
+                let glides = self.switch(m, 0) == 1;
+                // Each step draws again where it is, as often as it flows.
+                let draws = self.env.clock.whole(self.flow(m)).max(1);
+                let draw = self.env.clock.share() * draws as f32;
+                let step = |k: i64| held(draw, glides, |n| hash(k, n.rem_euclid(draws), seed));
+                held(beat, glides, step) * 2.0 - 1.0
             }
             Kind::Terrain => {
                 let scale = self.knob(m, 0, at).max(1.0);
+                let drift = self.drift(self.flow(m));
+                let (x, y) = (at.at.x / scale + drift.x, at.at.y / scale + drift.y);
                 // Noise rarely reaches its bounds: it is widened, then held.
-                (affects::noise(at.at.x / scale, at.at.y / scale, seed) * 1.6).clamp(-1.0, 1.0)
+                (affects::noise(x, y, seed) * 1.6).clamp(-1.0, 1.0)
             }
             Kind::Envelope => {
-                let since = at.time - self.start;
+                let mut since = at.time - self.start;
+                if self.switch(m, 0) == 1 {
+                    let pulses = self.env.clock.whole(self.flow(m)).max(1) as f32;
+                    since = (self.env.clock.now - since).rem_euclid(self.env.clock.length / pulses);
+                }
                 let (attack, decay) = (self.knob(m, 0, at), self.knob(m, 1, at));
                 if since < attack {
                     since / attack
@@ -320,18 +360,25 @@ impl<'a> Player<'a> {
             }
             Kind::Displace => each(bodies, |b| {
                 let scale = self.knob(m, 1, &b.born);
+                let drift = self.drift(self.flow(m) * 130.0 * scale);
                 for contour in &mut b.shape.contours {
                     // Read at every point: a terrain can bend one side only.
                     let amount = |p: Point| self.knob(m, 0, &Station { at: p, ..b.born });
-                    affects::bend(contour, &amount, scale, seed);
+                    affects::bend(contour, &amount, scale, drift, seed);
                 }
             }),
-            Kind::Glitch => each(bodies, |b| {
-                let amount = self.knob(m, 0, &b.born);
-                if amount > 0.0 {
-                    b.shape.contours.iter_mut().for_each(|c| affects::glitch(c, amount, seed));
-                }
-            }),
+            Kind::Glitch => {
+                // Other slices every so often. The first are those of the still.
+                let cuts = self.env.clock.whole(self.flow(m)).max(1) as u64;
+                let cut = (self.env.clock.share() * cuts as f32) as u64 % cuts;
+                let seed = seed ^ cut << 20;
+                each(bodies, |b| {
+                    let amount = self.knob(m, 0, &b.born);
+                    if amount > 0.0 {
+                        b.shape.contours.iter_mut().for_each(|c| affects::glitch(c, amount, seed));
+                    }
+                })
+            }
             Kind::Gradient => {
                 let turned = self.switch(m, 0) == 1;
                 // Without an angle of its own, one for the whole mark.

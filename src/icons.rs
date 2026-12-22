@@ -361,3 +361,13 @@ pub fn combine(p: &Painter, r: Rect, c: Color32) {
     line(p, r, 1.6, c, &[(9.0, 12.0), (22.0, 12.0)]);
     p.circle_filled(at(r, 9.0, 12.0), 2.6 * r.width() / 24.0, c);
 }
+
+pub fn play(p: &Painter, r: Rect, c: Color32) {
+    fill(p, r, c, &[(6.0, 3.0), (21.0, 12.0), (6.0, 21.0)]);
+}
+
+pub fn pause(p: &Painter, r: Rect, c: Color32) {
+    for x in [6.0, 14.0] {
+        p.rect_filled(Rect::from_min_max(at(r, x, 4.0), at(r, x + 4.5, 20.0)), 0.0, c);
+    }
+}
