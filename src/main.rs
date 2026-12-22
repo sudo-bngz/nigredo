@@ -1,0 +1,75 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod surface;
+mod tablet;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use eframe::egui::ViewportBuilder;
+use nigredo::Drawing;
+
+const USAGE: &str = "\
+Usage: nigredo [--seed N] [--out DIR]
+
+  --seed N    start from this seed instead of a random one
+  --out DIR   where exports go (default: nigredo, in your pictures folder)";
+
+struct Options {
+    drawing: Drawing,
+    out: PathBuf,
+}
+
+fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
+    let (mut seed, mut out) = (None, None);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--seed" => {
+                let text = value()?;
+                seed = Some(text.parse().map_err(|_| format!("not a seed: {text}"))?);
+            }
+            "--out" => out = Some(PathBuf::from(value()?)),
+            "-h" | "--help" => return Ok(None),
+            _ => return Err(format!("unknown option: {arg}")),
+        }
+    }
+    let pictures = || dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_default();
+    Ok(Some(Options {
+        drawing: seed.map_or_else(Drawing::default, Drawing::with_seed),
+        out: out.unwrap_or_else(|| pictures().join("nigredo")),
+    }))
+}
+
+fn main() -> ExitCode {
+    let Options { drawing, out } = match options(std::env::args().skip(1)) {
+        Ok(Some(options)) => options,
+        Ok(None) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(problem) => {
+            eprintln!("nigredo: {problem}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let native = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("nigredo")
+            .with_inner_size([1200.0, 800.0])
+            .with_min_inner_size([480.0, 320.0]),
+        ..Default::default()
+    };
+    match eframe::run_native(
+        "nigredo",
+        native,
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, drawing, out)))),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("nigredo: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
