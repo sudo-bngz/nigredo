@@ -12,6 +12,9 @@ It is a new program written in Rust, inspired by
 [Alchemy](https://github.com/karldd/Alchemy) by Karl D. D. Willis and Jacob Hina.
 It shares ideas with it, not code.
 
+**[Read the guide](https://sudo-bngz.github.io/nigredo/)**: examples step by step, every
+module, and all the presets moving.
+
 ## Run
 
 ```sh
@@ -224,3 +227,13 @@ that turns it into shapes, never the shapes themselves. The same seed always giv
 the same drawing, and `r` only has to change the seed. The toolbar is a patch like
 any other (`src/patch`). The engine is a library (`src/lib.rs`) that knows nothing about
 windows.
+
+## The guide
+
+The pages are in `guide/`. Their pictures and films are drawn by nigredo:
+
+```sh
+cargo run --release --example guide -- target/guide
+```
+
+This needs ffmpeg. GitHub publishes the guide again after each change on `main`.

@@ -1,0 +1,41 @@
+name: guide
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libasound2-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo run --locked --release --example guide -- target/guide
+      # On a pull request, it can be downloaded from the page of the run.
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/guide
+
+  # Needs Settings, Pages, Source: GitHub Actions.
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

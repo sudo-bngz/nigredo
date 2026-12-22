@@ -517,7 +517,7 @@ impl Guide {
         let mut nav = String::new();
         for (page, name) in PAGES {
             let here = if page == id { " aria-current=\"page\"" } else { "" };
-            let _ = write!(nav, "<a href=\"{page}.html\"{here}><i></i>{name}</a>");
+            let _ = write!(nav, "<a href=\"{page}.html\"{here}>{name}<i></i></a>");
         }
         let place = PAGES.iter().position(|(p, _)| *p == id).unwrap_or(0);
         let next = PAGES.get(place + 1).map_or(String::new(), |(page, name)| {
@@ -542,7 +542,7 @@ fn main() -> Result<(), Failure> {
     for (id, _) in PAGES {
         fs::write(out.join(format!("{id}.html")), guide.page(id)?)?;
     }
-    for file in ["style.css", "guide.js", "ubuntu-font-licence.txt"] {
+    for file in ["style.css", "guide.js", "icon.svg", "ubuntu-font-licence.txt"] {
         fs::copy(format!("guide/{file}"), out.join(file))?;
     }
     fs::write(out.join("ubuntu-light.ttf"), epaint_default_fonts::UBUNTU_LIGHT)?;
