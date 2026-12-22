@@ -15,6 +15,7 @@ use nigredo::{
     Clock, Colour, Drawing, Ink, Layer, Mark, Patch, Placed, Sample, Settings, Shape, Tool,
 };
 
+use crate::arrange::{self, Arrange};
 use crate::bench::Bench;
 use crate::ear::Ear;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
@@ -56,7 +57,8 @@ h            this help
 cmd/ctrl z   undo, and shift to redo (cables in the rack)
 alt click    pick a mark and its patch
 cmd/ctrl 1   first patch, 2 for the second...
-cmd/ctrl l   layers, and shift n for a new one";
+cmd/ctrl l   layers, and shift n for a new one
+cmd/ctrl t   arrangement: space plays, cmd d copies, cmd e splits";
 
 /// What plays on the sheet.
 pub struct Film {
@@ -128,6 +130,8 @@ pub struct App {
     pub playing: bool,
     pub rack_open: bool,
     rack: Rack,
+    /// Lies under the rack when both are open.
+    pub arrange: Arrange,
     /// The patch that is making the wet mark.
     maker: Option<u32>,
     /// A mark that was picked on the sheet, by its layer and its place in it. It
@@ -204,6 +208,7 @@ impl App {
             playing: false,
             rack_open: false,
             rack: Rack::default(),
+            arrange: Arrange::default(),
             maker: None,
             picked: None,
             picking: false,
@@ -371,6 +376,9 @@ impl App {
         self.rack.forget();
         self.playing = project.hand.playing;
         self.cue = project.cue;
+        if self.cue.is_none() {
+            self.music.tempo = 120.0;
+        }
         match &self.cue {
             Some(Cue { track: Some(track), .. }) => self.music.open(ctx, track.clone()),
             Some(Cue { track: None, .. }) => self.put_on(Track::groove()),
@@ -413,6 +421,12 @@ impl App {
             } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
                 self.undo(true);
             }
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::T)) {
+            self.toggle_arrange(ui);
+        }
+        if self.arranges() && self.wet.is_none() {
+            arrange::keys(self, ui);
         }
         if let Some(i) = number(ui) {
             self.choose_patch(i);
@@ -550,6 +564,7 @@ impl App {
         self.plates.clear();
         self.film = None;
         self.drawing.clock.now = 0.0;
+        self.drawing.plays = false;
     }
 
     /// Takes the track that has just been read, if there is one.
@@ -597,12 +612,20 @@ impl App {
         self.note.clear();
         // When the track arrives after its drawing, nothing was changed.
         let clean = self.cue.is_some() && !self.files.is_changed(&self.print());
+        // An arrangement keeps its bars under other music.
+        let bars = match self.is_arranged() && self.cue.is_none() {
+            true => (self.length / self.music.bar()).round().max(1.0) as u32,
+            false => 4,
+        };
+        if self.cue.is_none() {
+            self.stretch(self.music.tempo / track.tempo);
+        }
         self.music.tempo = track.tempo;
         self.music.outline = track.outline(OUTLINE);
         // A loop is taken whole. A track begins with its first kick.
         let from = if track.seconds() < 20.0 { 0.0 } else { track.first_kick() };
-        self.drawing.excerpt = Some(Excerpt { track: Arc::new(track), from });
-        self.set_bars(4);
+        self.drawing.excerpt = Some(Excerpt { track: Arc::new(track), from, every: None });
+        self.set_bars(bars);
         if let Some(cue) = self.cue.take() {
             if let Some(excerpt) = &mut self.drawing.excerpt {
                 excerpt.from = cue.from;
@@ -639,20 +662,104 @@ impl App {
         self.surface = None;
         self.drawing.excerpt = None;
         self.music.rest();
-        self.length = (self.length * 2.0).round().clamp(2.0, 120.0) / 2.0;
+        if !self.is_arranged() {
+            self.length = (self.length * 2.0).round().clamp(2.0, 120.0) / 2.0;
+        }
         self.changed();
     }
 
     /// Loops this many bars from where the excerpt begins, or all that is left
-    /// of the track with 0.
+    /// of the track with 0. Music that is shorter starts again.
     pub fn set_bars(&mut self, bars: u32) {
-        let Some(excerpt) = &self.drawing.excerpt else {
+        let bar = self.music.bar();
+        let Some(excerpt) = &mut self.drawing.excerpt else {
             return;
         };
         self.music.bars = bars;
         let left = (excerpt.track.seconds() - excerpt.from).max(1.0);
-        let length = bars as f32 * 240.0 / self.music.tempo;
-        self.length = if bars == 0 { left } else { length.min(left.max(4.0)) };
+        self.length = if bars == 0 { left } else { bars as f32 * bar };
+        // The end of a file is rarely exactly on its bar.
+        let whole = ((left + 0.1) / bar).floor() * bar;
+        let short = self.length > left + 0.1;
+        excerpt.every = short.then_some(if whole > 0.0 { whole } else { left });
+        self.changed();
+    }
+
+    /// Where the film ends: on a bar when there is music.
+    pub fn set_end(&mut self, end: f32) {
+        if self.drawing.excerpt.is_some() {
+            let bars = (end / self.music.bar()).round().clamp(1.0, 512.0) as u32;
+            if bars != self.music.bars {
+                self.set_bars(bars);
+            }
+        } else {
+            self.length = end.clamp(1.0, 1800.0);
+        }
+    }
+
+    /// Whether some layer has a time of its own.
+    fn is_arranged(&self) -> bool {
+        self.drawing.layers.iter().any(Layer::is_timed)
+    }
+
+    fn stretch(&mut self, by: f32) {
+        self.drawing.layers.iter_mut().for_each(|l| l.stretch(by));
+        self.changed();
+    }
+
+    /// Corrects the tempo. What is arranged stays on its bars.
+    pub fn set_tempo(&mut self, tempo: f32) {
+        self.stretch(self.music.tempo / tempo);
+        self.music.tempo = tempo;
+        self.set_bars(self.music.bars);
+    }
+
+    /// Goes to a moment of the film, which runs on from there if it ran.
+    pub fn seek(&mut self, now: f32) {
+        if let Some(film) = &mut self.film {
+            film.now = now.clamp(0.0, self.length);
+            self.music.rest();
+        }
+    }
+
+    /// Only the times of the layers have changed.
+    pub fn retimed(&mut self) {
+        self.changed();
+    }
+
+    pub fn toggle_arrange(&mut self, ui: &Ui) {
+        let hidden = self.rack_open;
+        if hidden {
+            self.toggle_rack();
+        }
+        self.arrange.open = hidden || !self.arrange.open;
+        if self.arrange.open && self.film.is_none() {
+            // It shows the film, but lets the person start it.
+            self.toggle_film(ui);
+            self.note.clear();
+            if let Some(film) = &mut self.film {
+                film.runs = false;
+            }
+        }
+    }
+
+    /// Opens the rack on the patch of a layer.
+    pub fn edit_patch_of(&mut self, layer: usize) {
+        self.choose_layer(layer);
+        let maker = self.drawing.layers[layer].marks.last().and_then(|p| p.maker);
+        match maker.and_then(|id| self.bench.find(|s| s.id == id)) {
+            Some(i) => self.choose_patch(i),
+            // The rack takes what the toolbar has just drawn.
+            None => self.playing = false,
+        }
+        if !self.rack_open {
+            self.toggle_rack();
+        }
+    }
+
+    /// The arrangement, when nothing covers it.
+    fn arranges(&self) -> bool {
+        self.arrange.open && !self.rack_open
     }
 
     /// Moves the beginning of the excerpt.
@@ -686,6 +793,7 @@ impl App {
         }
         film.now = film.now.min(self.length);
         self.drawing.clock = Clock { now: film.now, length: self.length };
+        self.drawing.plays = true;
         if std::mem::take(&mut film.stale) {
             film.copy = Arc::new(self.drawing.clone());
         }
@@ -831,7 +939,7 @@ impl App {
             if !layer.visible || layer.locked {
                 return None;
             }
-            let hit = |p: &Placed| self.drawing.touches(p, at);
+            let hit = |p: &Placed| self.drawing.touches(layer, p, at);
             layer.marks.iter().rposition(hit).map(|i| (l, i))
         });
         let Some((l, i)) = found else {
@@ -845,7 +953,7 @@ impl App {
             Some(patch) => patch.clone(),
             None => Arc::new(Patch::from_settings(&placed.mark.settings)),
         };
-        let bounds = self.drawing.bounds(placed);
+        let bounds = self.drawing.bounds(&self.drawing.layers[l], placed);
         // Its own patch as it is, or one that is the same, or another one
         // beside its own, which has changed since.
         let own = self.bench.find(|s| Some(s.id) == placed.maker);
@@ -1014,7 +1122,11 @@ impl App {
             picking: self.picking,
             restores: self.bench.can_restore(),
         };
-        let live = Live { now, clock, runs, follows, seed: self.drawing.seed, excerpt };
+        // The knobs of this patch that the arrangement turns.
+        let id = Some(self.bench.id());
+        let mine = self.drawing.layers.iter().filter(|l| l.marks.iter().any(|p| p.maker == id));
+        let turned: Vec<_> = mine.flat_map(|l| l.turned(clock.now)).collect();
+        let live = Live { now, clock, runs, follows, seed: self.drawing.seed, excerpt, turned };
         let mut patch = (**self.bench.patch()).clone();
         let answer = self.rack.show(ui, canvas, &mut patch, &tabs, &live, &self.settings);
         self.repatch(patch);
@@ -1237,7 +1349,9 @@ impl App {
         habits.sheet(self.sheet, self.place);
         // What is on the sheet is what is exported: a film while it runs, and
         // the very frame where it was paused.
-        habits.film(self.film.as_ref().is_some_and(|f| f.runs), self.length);
+        let film = self.film.as_ref();
+        // An arrangement is a film, even while it rests.
+        habits.film(film.is_some_and(|f| f.runs || self.is_arranged()), self.length);
         self.export =
             Some(ExportScreen::new(ui, &self.drawing, self.place, habits, self.files.name()));
     }
@@ -1306,6 +1420,13 @@ impl App {
                         centre: sheet::centre(self.place),
                     });
                     self.note.clear();
+                    let away = self.film.as_ref().is_some_and(|f| layer.pose(f.now).is_none());
+                    if away {
+                        self.note = format!(
+                            "{} is not in the film at this moment: the mark will show in its clips.",
+                            layer.name
+                        );
+                    }
                     self.heavy = false;
                     self.sample(pos, time);
                 }
@@ -1414,10 +1535,19 @@ impl App {
         if self.bar {
             free.min.y += self.bar_height;
         }
-        if self.rack_open {
-            free.max.y = self.rack.area(table).top();
-        }
+        free.max.y = self.floor(table);
         free
+    }
+
+    /// Where the rack or the arrangement begins.
+    fn floor(&self, table: Rect) -> f32 {
+        if self.rack_open {
+            self.rack.area(table).top()
+        } else if self.arrange.open {
+            self.arrange.area(table).top()
+        } else {
+            table.bottom()
+        }
     }
 
     /// Puts the sheet in the window. One that has a format is seen whole, beside
@@ -1497,7 +1627,9 @@ impl App {
                 table.contains(p)
                     && !(self.bar && bar.contains(p))
                     && !layers.is_some_and(|r| r.contains(p))
-                    && !(self.rack_open && self.rack.area(table).expand(4.0).contains(p))
+                    && p.y
+                        < self.floor(table)
+                            - if self.floor(table) < table.bottom() { 4.0 } else { -1.0 }
                     && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
             });
         // The sheet holds still while the hand is down.
@@ -1559,6 +1691,9 @@ impl App {
         if self.rack_open {
             self.show_rack(ui, table);
         }
+        if self.arranges() {
+            arrange::show(self, ui, table);
+        }
         if self.panel.open {
             layers::show(self, ui, self.free(table));
         }
@@ -1571,7 +1706,7 @@ impl App {
                 FontId::proportional(12.0),
                 Color32::WHITE,
             );
-            let floor = if self.rack_open { self.rack.area(table).top() } else { table.bottom() };
+            let floor = self.floor(table);
             let corner = pos2(table.left(), floor) + vec2(18.0, -16.0 - galley.size().y);
             let area = Rect::from_min_size(corner, galley.size());
             ui.painter().rect_filled(area.expand(7.0), 4.0, Color32::from_black_alpha(200));

@@ -181,3 +181,28 @@ fn a_failed_save_leaves_the_file_as_it_was() {
     assert_eq!(names.len(), 2, "{names:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_file_keeps_the_times_of_the_layers() {
+    use nigredo::{Clip, Lane, Side, Target, Transition, Way};
+    let mut p = project();
+    let enter = Transition { way: Way::Wipe, seconds: 0.5, side: Side::Up };
+    let clips = vec![Clip { enter, ..Clip::new(0.5, 2.0) }, Clip::new(3.0, 4.0)];
+    let knob = Target::Knob { kind: nigredo::patch::Kind::Ink, nth: 0, knob: 1 };
+    p.drawing.layers[0].clips = Some(clips.clone());
+    p.drawing.layers[1].lanes = vec![
+        Lane { target: knob, points: vec![(0.0, 0.25), (1.0, 1.0)] },
+        Lane { target: Target::Opacity, points: vec![(2.0, 0.5)] },
+    ];
+    let text = p.to_text(None);
+    let back = Project::from_text(&text, None).unwrap().drawing;
+    assert_eq!(back.layers[0].clips, Some(clips));
+    assert_eq!(back.layers[1].lanes, p.drawing.layers[1].lanes);
+    assert_eq!(back.layers[2].clips, None);
+    // What cannot be is put right.
+    let odd = text.replace("\"to\":2.0", "\"to\":3.5").replace("[1.0,1.0]", "[1.0,9.0]");
+    assert_ne!(odd, text);
+    let odd = Project::from_text(&odd, None).unwrap().drawing;
+    assert_eq!(odd.layers[0].clips.as_ref().unwrap().len(), 1);
+    assert_eq!(odd.layers[1].lanes[0].points[1], (1.0, 1.0));
+}

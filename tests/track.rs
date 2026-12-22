@@ -77,7 +77,7 @@ fn drawing(clock: u8) -> Drawing {
     let settings = Settings { size: 8.0, ..Settings::default() };
     let mut d = Drawing::with_seed(4);
     d.draw(Mark { settings, patch: Some(Arc::new(p)), samples, centre: pt(150.0, 100.0) });
-    d.excerpt = Some(Excerpt { track: Arc::new(clicks(120.0, 12.0)), from: 2.0 });
+    d.excerpt = Some(Excerpt { track: Arc::new(clicks(120.0, 12.0)), from: 2.0, every: None });
     d.clock = Clock { now: 0.0, length: 4.0 };
     d
 }
@@ -113,7 +113,7 @@ fn the_kick_moves_the_drawing() {
 #[test]
 fn a_loop_repeats_without_a_gap() {
     let track = Arc::new(clicks(120.0, 6.0));
-    let excerpt = |from| Excerpt { track: track.clone(), from };
+    let excerpt = |from| Excerpt { track: track.clone(), from, every: None };
     let sound = excerpt(1.0).sound(2.0, 5.0);
     let frames = |s: f32| (s * RATE as f32) as usize * 2;
     assert_eq!(sound.len(), frames(5.0));
@@ -124,7 +124,7 @@ fn a_loop_repeats_without_a_gap() {
     // Turned anywhere, a steady tone goes on without a jump.
     let tone = |i: usize| ((i as f32 * 0.05).sin() * 20_000.0) as i16;
     let tone = Track::new("tone".into(), (0..RATE as usize * 4).map(|i| tone(i / 2)).collect());
-    let sound = Excerpt { track: Arc::new(tone), from: 0.3 }.sound(0.777, 1.6);
+    let sound = Excerpt { track: Arc::new(tone), from: 0.3, every: None }.sound(0.777, 1.6);
     let left: Vec<i32> = sound.iter().step_by(2).map(|v| i32::from(*v)).collect();
     let jump = left.windows(2).map(|w| (w[1] - w[0]).abs()).max().unwrap();
     assert!(jump < 1_400, "{jump}");

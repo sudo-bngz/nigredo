@@ -119,7 +119,7 @@ pub fn glimpses(drawing: &Drawing, view: &View, o: &Options) -> Result<Vec<Pixma
     }
     (0..6)
         .filter_map(|i| motion.clock(frames * i / 6))
-        .map(|clock| still(&Drawing { clock, ..drawing.clone() }, view, o))
+        .map(|clock| still(&Drawing { clock, plays: true, ..drawing.clone() }, view, o))
         .collect()
 }
 
@@ -172,11 +172,8 @@ fn replay(
     o: &Options,
     each: &mut dyn FnMut(u32, &Pixmap) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    // The pauses between marks are left out, and a tap still takes a moment.
-    let lasts = |m: &Mark| match (m.samples.first(), m.samples.last()) {
-        (Some(a), Some(b)) => (b.time - a.time).max(0.12),
-        _ => 0.0,
-    };
+    // The pauses between marks are left out.
+    let lasts = Mark::lasts;
     let layers: Vec<&Layer> = drawing.visible().collect();
     // As the hand made them, whatever their layer.
     let mut marks: Vec<(usize, &Placed)> =
@@ -235,10 +232,7 @@ fn replay(
             }
         }
         if let Some((layer, p)) = marks.get(done).filter(|_| now > begun) {
-            let start = p.mark.samples.first().map_or(0.0, |s| s.time);
-            let samples = p.mark.samples.iter().copied();
-            let samples = samples.take_while(|s| s.time - start <= now - begun).collect();
-            let part = Mark { samples, ..(*p.mark).clone() };
+            let part = p.mark.first(now - begun);
             wet[*layer].extend(part.expand_at(drawing.scene(clock), p.id));
         }
         let mut picture = ground.clone();

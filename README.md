@@ -79,6 +79,7 @@ strip below shows the options of whatever is active.
 | `cmd`/`ctrl` `z` | undo, and with `shift` redo |
 | `cmd`/`ctrl` `l` | layers |
 | `cmd`/`ctrl` `shift` `n` | new layer |
+| `cmd`/`ctrl` `t` | arrangement |
 | `tab` | hide the toolbar |
 | `h` | help |
 
@@ -110,6 +111,18 @@ Each layer has an eye, a lock, an opacity and a blend mode. Drag them to change
 their order, double-click a name to change it. Drawing with the background color
 erases the layer you are on, and shows what is under it. In an SVG they are groups
 with their names.
+
+### Arrange
+
+![The arrangement: layers as tracks, with clips and automation](docs/arrange.png)
+
+`cmd`/`ctrl` `t` puts the layers in time, as Ableton does with tracks. Drag clips and
+their edges, drag their corners inwards for a transition: fade, wipe, iris, dissolve,
+slide, zoom, or draw. **Cross into the next clip** overlaps two layers. With
+**Automation** on, choose a knob of the layer or of its patch, and bend the red line.
+
+`space` plays, `cmd`/`ctrl` `e` splits a clip, `cmd`/`ctrl` `d` copies it, `backspace`
+removes it. Exported films follow the arrangement.
 
 ### Patch
 

@@ -30,7 +30,7 @@ pub struct Speaker {
     deck: Arc<Mutex<Deck>>,
     lost: Arc<AtomicBool>,
     /// What is on: the track, where it begins, and the length of the loop.
-    on: Option<(Arc<Track>, f32, f32)>,
+    on: Option<(Arc<Track>, f32, Option<f32>, f32)>,
 }
 
 impl Speaker {
@@ -83,11 +83,12 @@ impl Speaker {
         let rate = f64::from(RATE);
         let mut deck = hold(&self.deck);
         deck.volume = volume;
-        let same = self.on.as_ref().is_some_and(|(track, from, long)| {
-            Arc::ptr_eq(track, &excerpt.track) && *from == excerpt.from && *long == length
+        let same = self.on.as_ref().is_some_and(|(track, from, every, long)| {
+            let same = (*from, *every, *long) == (excerpt.from, excerpt.every, length);
+            same && Arc::ptr_eq(track, &excerpt.track)
         });
         if !same {
-            self.on = Some((excerpt.track.clone(), excerpt.from, length));
+            self.on = Some((excerpt.track.clone(), excerpt.from, excerpt.every, length));
             deck.round = ((f64::from(length) * rate).round() as usize).max(1);
             deck.origin = f64::from(at) * rate;
             deck.played = 0.0;
@@ -129,9 +130,8 @@ fn fill<T: SizedSample + FromSample<f32>>(
         if let Some(excerpt) = &deck.excerpt {
             let at = (deck.origin + deck.played).rem_euclid(deck.round as f64);
             let (i, part) = (at as usize, at.fract() as f32);
-            let first = excerpt.first();
-            let a = excerpt.track.frame(first, deck.round, i);
-            let b = excerpt.track.frame(first, deck.round, i + 1);
+            let a = excerpt.frame(deck.round, i);
+            let b = excerpt.frame(deck.round, i + 1);
             heard = [0, 1].map(|c| (a[c] + (b[c] - a[c]) * part) * deck.volume);
             deck.played += pace;
         }

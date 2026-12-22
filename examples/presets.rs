@@ -20,7 +20,7 @@ fn main() -> std::io::Result<()> {
     let groove = Track::groove();
     let mut drawing = Drawing::with_seed(7);
     drawing.clock = Clock { now, length: groove.seconds() };
-    drawing.excerpt = Some(Excerpt { track: Arc::new(groove), from: 0.0 });
+    drawing.excerpt = Some(Excerpt { track: Arc::new(groove), from: 0.0, every: None });
     for (i, preset) in PRESETS.iter().enumerate() {
         let cell = |i: usize| i as f32 * CELL + CELL / 2.0;
         let centre = pt(cell(i % COLUMNS), cell(i / COLUMNS));

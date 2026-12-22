@@ -18,6 +18,7 @@ pub mod pen;
 pub mod project;
 mod raster;
 pub mod render;
+pub mod timeline;
 mod tools;
 pub mod track;
 
@@ -25,3 +26,4 @@ pub use drawing::{Clock, Drawing, Scene};
 pub use layer::{Blend, Layer, Placed};
 pub use mark::{Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
 pub use patch::Patch;
+pub use timeline::{Clip, Lane, Side, Target, Transition, Way};

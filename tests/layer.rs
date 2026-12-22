@@ -170,7 +170,7 @@ fn a_mark_is_found_under_the_point() {
     let mut d = two();
     d.draw(band(Ink::Paper, 170.0, 2.0));
     let found = |x, y| {
-        let hit = |p: &&nigredo::Placed| d.touches(p, pt(x, y));
+        let hit = |p: &&nigredo::Placed| d.touches(&d.layers[0], p, pt(x, y));
         d.placed().filter(hit).map(|p| p.id).collect::<Vec<_>>()
     };
     assert_eq!(found(100.0, 100.0), [0, 1]);
@@ -178,6 +178,6 @@ fn a_mark_is_found_under_the_point() {
     // Paper ink is a mark too, though it has no colour of its own.
     assert_eq!(found(100.0, 170.0), [2]);
     assert!(found(100.0, 20.0).is_empty());
-    let b = d.bounds(d.placed().next().unwrap()).unwrap();
+    let b = d.bounds(&d.layers[0], d.placed().next().unwrap()).unwrap();
     assert!(b.x0 < 15.0 && b.x1 > 180.0 && b.y0 < 90.0 && b.y1 > 90.0);
 }

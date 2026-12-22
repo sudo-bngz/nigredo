@@ -41,6 +41,11 @@ impl Default for Music {
 }
 
 impl Music {
+    /// How long a bar is, in seconds.
+    pub fn bar(&self) -> f32 {
+        240.0 / self.tempo
+    }
+
     /// Asks for a file.
     pub fn ask() -> Option<PathBuf> {
         rfd::FileDialog::new().add_filter("Music", &KINDS).pick_file()

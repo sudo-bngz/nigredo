@@ -15,6 +15,7 @@ use crate::geometry::{Bounds, Point, pt};
 use crate::layer::{Blend, Layer, Placed};
 use crate::mark::{Colour, Mark, Sample, Settings};
 use crate::patch::Patch;
+use crate::timeline::{Clip, Lane};
 
 /// Grows when older versions could no longer read the files.
 const VERSION: u32 = 1;
@@ -132,6 +133,11 @@ struct FileLayer {
     #[serde(default)]
     blend: Blend,
     marks: Vec<FileMark>,
+    /// When it is in the film, or nothing for all the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clips: Option<Vec<Clip>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lanes: Vec<Lane>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -215,6 +221,8 @@ impl Project {
                 opacity: l.opacity,
                 blend: l.blend,
                 marks: l.marks.iter().map(|p| write_mark(p, &mut shelf)).collect(),
+                clips: l.clips.clone(),
+                lanes: l.lanes.clone(),
             })
             .collect();
         let hand = FileHand {
@@ -276,8 +284,11 @@ impl Project {
                 opacity: within(l.opacity, 0.0, 1.0, 1.0),
                 blend: l.blend,
                 marks: l.marks.into_iter().map(|m| read_mark(m, &patch)).collect(),
+                clips: l.clips,
+                lanes: l.lanes,
             })
             .collect();
+        layers.iter_mut().for_each(Layer::repair_time);
         if layers.is_empty() {
             layers.push(Layer::new("Layer 1"));
         }
@@ -333,6 +344,7 @@ impl Project {
             layers,
             clock: Clock { now: 0.0, length: within(file.length, 0.5, 36_000.0, usual_length()) },
             excerpt: None,
+            plays: false,
         };
         Ok(Self { drawing, place, sheet, cue, hand })
     }

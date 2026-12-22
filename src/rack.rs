@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 use nigredo::geometry::{Station, pt};
 use nigredo::patch::{self, Family, Group, Input, Kind, Module, PRESETS, Patch, Preset, Signal};
+use nigredo::timeline::Turned;
 use nigredo::track::Excerpt;
 use nigredo::{Clock, Scene, Settings};
 
@@ -115,6 +116,8 @@ pub struct Live {
     pub seed: u64,
     /// The music, if there is any.
     pub excerpt: Option<Excerpt>,
+    /// The knobs that the arrangement turns.
+    pub turned: Vec<Turned>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -738,6 +741,18 @@ impl Rack {
         let mark = [centre + needle(position) * 4.0, centre + needle(position) * 11.0];
         ui.painter().line_segment(mark, Stroke::new(2.0, Color32::WHITE));
 
+        let nth = patch.modules.iter().take_while(|m| m.id != id);
+        let nth = nth.filter(|m| m.kind == module.kind).count();
+        let same = |t: &&Turned| {
+            t.kind == module.kind && usize::from(t.nth) == nth && usize::from(t.knob) == i
+        };
+        if let Some(turned) = live.turned.iter().find(same) {
+            // As Ableton shows it: this knob follows a line.
+            let red = Color32::from_rgb(214, 62, 48);
+            ui.painter().circle_filled(centre + vec2(-15.0, -11.0), 3.0, red);
+            ui.painter().circle_filled(centre + needle(turned.position) * 16.0, 2.6, red);
+        }
+
         let value = reading(knob.value(position));
         if hit.dragged() || hit.hovered() {
             // In place of the name, where the eye already is.
@@ -944,7 +959,7 @@ fn arc(p: &Painter, centre: Pos2, radius: f32, from: f32, to: f32, stroke: Strok
     p.add(Shape::line(points, stroke));
 }
 
-fn reading(value: f32) -> String {
+pub fn reading(value: f32) -> String {
     match value.abs() {
         v if v >= 100.0 || value.fract() == 0.0 => format!("{value:.0}"),
         v if v >= 10.0 => format!("{value:.1}"),
