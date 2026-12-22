@@ -1,0 +1,18 @@
+//! Nigredo: a sketching instrument for the shapeless first stage of an idea.
+//!
+//! A drawing is a seed plus a list of [`Mark`]s. A mark keeps the *gesture* and
+//! the settings it was made with, never the resulting outline: [`Mark::expand`]
+//! turns it into shapes, drawing its chance from the seed. The same seed gives
+//! the same drawing, and a new seed gives the same gestures a different body.
+
+pub mod chance;
+pub mod drawing;
+pub mod export;
+pub mod geometry;
+pub mod mark;
+pub mod pen;
+pub mod render;
+mod tools;
+
+pub use drawing::Drawing;
+pub use mark::{Ink, Mark, Mirror, Sample, Settings, Shape, Tool};

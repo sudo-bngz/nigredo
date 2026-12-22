@@ -1,0 +1,168 @@
+use std::f32::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+pub const fn pt(x: f32, y: f32) -> Point {
+    Point { x, y }
+}
+
+impl Point {
+    pub fn distance(self, o: Point) -> f32 {
+        (self.x - o.x).hypot(self.y - o.y)
+    }
+
+    pub fn lerp(self, o: Point, t: f32) -> Point {
+        pt(self.x + (o.x - self.x) * t, self.y + (o.y - self.y) * t)
+    }
+
+    pub fn polar(self, angle: f32, radius: f32) -> Point {
+        pt(self.x + angle.cos() * radius, self.y + angle.sin() * radius)
+    }
+}
+
+/// A closed outline. A smooth one is drawn as quadratic curves that use the
+/// points as controls and pass through the middle of each side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contour {
+    pub points: Vec<Point>,
+    pub smooth: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl Bounds {
+    pub fn of(points: impl IntoIterator<Item = Point>) -> Option<Self> {
+        points.into_iter().fold(None, |acc: Option<Self>, p| {
+            let b = Self { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+            Some(acc.map_or(b, |a| a.union(b)))
+        })
+    }
+
+    pub fn union(self, o: Self) -> Self {
+        Self {
+            x0: self.x0.min(o.x0),
+            y0: self.y0.min(o.y0),
+            x1: self.x1.max(o.x1),
+            y1: self.y1.max(o.y1),
+        }
+    }
+
+    pub fn grow(self, by: f32) -> Self {
+        Self { x0: self.x0 - by, y0: self.y0 - by, x1: self.x1 + by, y1: self.y1 + by }
+    }
+}
+
+/// A point on the trail left by the hand, with the weight of the pen there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Station {
+    pub at: Point,
+    pub weight: f32,
+}
+
+impl Station {
+    fn lerp(self, o: Self, t: f32) -> Self {
+        Self { at: self.at.lerp(o.at, t), weight: self.weight + (o.weight - self.weight) * t }
+    }
+}
+
+/// Chaikin corner cutting: rounds the trail while keeping both ends.
+pub fn round_corners(trail: &[Station]) -> Vec<Station> {
+    let (Some(&first), Some(&last)) = (trail.first(), trail.last()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(trail.len() * 2);
+    out.push(first);
+    for w in trail.windows(2) {
+        out.push(w[0].lerp(w[1], 0.25));
+        out.push(w[0].lerp(w[1], 0.75));
+    }
+    out.push(last);
+    out
+}
+
+/// Stations at equal distances along the trail, always including the first.
+pub fn space_evenly(trail: &[Station], step: f32) -> Vec<Station> {
+    let Some(&first) = trail.first() else {
+        return Vec::new();
+    };
+    let mut out = vec![first];
+    let mut until_next = step;
+    for w in trail.windows(2) {
+        let length = w[0].at.distance(w[1].at);
+        let mut along = until_next;
+        while along <= length {
+            out.push(w[0].lerp(w[1], along / length));
+            along += step;
+        }
+        until_next = along - length;
+    }
+    out
+}
+
+/// Ramer-Douglas-Peucker over position and weight together. `scale` converts a
+/// weight to a distance, so a change of width survives like a change of path.
+pub fn simplify(trail: &[Station], scale: f32, tolerance: f32) -> Vec<Station> {
+    if trail.len() < 3 {
+        return trail.to_vec();
+    }
+    let mut keep = vec![false; trail.len()];
+    keep[0] = true;
+    keep[trail.len() - 1] = true;
+    let mut spans = vec![(0, trail.len() - 1)];
+    while let Some((a, b)) = spans.pop() {
+        let (from, to) = (trail[a], trail[b]);
+        let (dx, dy) = (to.at.x - from.at.x, to.at.y - from.at.y);
+        let square = dx * dx + dy * dy;
+        let mut worst = (0.0, a);
+        for (i, s) in trail.iter().enumerate().take(b).skip(a + 1) {
+            let t = if square > 0.0 {
+                (((s.at.x - from.at.x) * dx + (s.at.y - from.at.y) * dy) / square).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let on = from.lerp(to, t);
+            let off = s.at.distance(on.at).max((s.weight - on.weight).abs() * scale);
+            if off > worst.0 {
+                worst = (off, i);
+            }
+        }
+        if worst.0 > tolerance {
+            keep[worst.1] = true;
+            spans.push((a, worst.1));
+            spans.push((worst.1, b));
+        }
+    }
+    trail.iter().zip(keep).filter_map(|(s, k)| k.then_some(*s)).collect()
+}
+
+/// The convex outline around two discs. Every outline turns the same way, so
+/// overlapping ones merge under the non-zero fill rule.
+pub fn capsule(a: Point, ra: f32, b: Point, rb: f32) -> Vec<Point> {
+    let d = a.distance(b);
+    if d <= (ra - rb).abs() + 1e-4 {
+        let (c, r) = if ra >= rb { (a, ra) } else { (b, rb) };
+        return arc(c, r, 0.0, TAU);
+    }
+    let heading = (b.y - a.y).atan2(b.x - a.x);
+    let open = ((ra - rb) / d).acos();
+    let mut out = arc(a, ra, heading + open, heading + TAU - open);
+    out.extend(arc(b, rb, heading - open, heading + open));
+    out
+}
+
+fn arc(c: Point, r: f32, from: f32, to: f32) -> Vec<Point> {
+    // Enough sides to stay within a tenth of a pixel of the true circle.
+    let side = 2.0 * (1.0 - (0.1 / r.max(0.2)).min(0.9)).acos();
+    let sides = ((to - from) / side.min(PI / 3.0)).ceil().max(1.0) as usize;
+    (0..=sides).map(|i| c.polar(from + (to - from) * i as f32 / sides as f32, r)).collect()
+}

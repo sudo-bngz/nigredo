@@ -1,0 +1,21 @@
+[package]
+name = "nigredo"
+version = "0.1.0"
+edition = "2024"
+description = "A sketching instrument for the shapeless first stage of an idea"
+repository = "https://github.com/sudo-bngz/nigredo"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+rand_chacha = "0.10"
+tiny-skia = "0.12"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2"] }
+
+[profile.dev.package."*"]
+opt-level = 2
