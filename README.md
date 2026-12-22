@@ -271,4 +271,6 @@ The pages are in `guide/`. Their pictures and films are drawn by nigredo:
 cargo run --release --example guide -- target/guide
 ```
 
+`cargo run --release --example speed` measures how long the frames of heavy films take.
+
 This needs ffmpeg. GitHub publishes the guide again after each change on `main`.

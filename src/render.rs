@@ -1,14 +1,13 @@
 //! Rasterises shapes. The canvas is a stack of dried ink: marks are only added.
 
+use std::ops::Range;
 use std::sync::Mutex;
 
-use tiny_skia::{
-    BlendMode, Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Paint,
-    PathBuilder, Pixmap, PixmapMut, Shader, SpreadMode, Stroke, Transform,
-};
+use tiny_skia::{Color, Pixmap};
 
-use crate::geometry::{Bounds, Contour, Point, Step, pt};
-use crate::mark::{Colour, Ink, Shape};
+use crate::geometry::{Point, pt};
+use crate::mark::{Colour, Fade, Ink, Shape};
+use crate::raster::{self, FINE, Fit, Mask, Pool, Slope};
 
 pub fn paper(width: u32, height: u32, [r, g, b]: Colour) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(width, height)?;
@@ -32,145 +31,149 @@ impl View {
     pub fn sheet(paper: Colour, scale: f32) -> Self {
         Self { origin: pt(0.0, 0.0), scale, paper: Some(paper) }
     }
-
-    fn row(&self, y: f32) -> f32 {
-        (y - self.origin.y) * self.scale
-    }
 }
 
-/// Draws the shapes in order. The canvas is cut in bands that are painted in
-/// parallel, since a folded and echoed mark can hold thousands of shapes.
+/// Draws the shapes in order, on all cores. The canvas is cut in bands that are
+/// painted in parallel, since a folded and echoed mark can hold thousands of shapes.
 pub fn draw(pixmap: &mut Pixmap, shapes: &[Shape], view: &View) {
-    let ready: Vec<Ready> = shapes.iter().map(|s| Ready::new(s, view)).collect();
-    let Some(top) = ready.iter().map(|r| r.top).min_by(f32::total_cmp) else {
-        return;
-    };
-    let bottom = ready.iter().map(|r| r.bottom).fold(top, f32::max);
+    draw_all(pixmap, &[shapes], view);
+}
 
-    let points = shapes.iter().flat_map(|s| &s.contours).map(|c| c.points.len()).sum::<usize>();
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+/// The same with the shapes of several marks.
+pub(crate) fn draw_all(pixmap: &mut Pixmap, marks: &[&[Shape]], view: &View) {
+    let shapes = marks.iter().copied().flatten();
+    let points = shapes.flat_map(|s| &s.contours).map(|c| c.points.len()).sum::<usize>();
     // A few points are drawn before the threads would have started.
-    let workers = if points < 300 { 1 } else { cores };
+    let workers = if points < 300 { 1 } else { cores() };
+    let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
+    let fit = Fit {
+        origin: view.origin,
+        scale: view.scale * FINE,
+        width: width as f32,
+        height: height as f32,
+    };
+    let parts = if workers == 1 { 1 } else { workers * 4 };
+    let count = marks.iter().map(|m| m.len()).sum::<usize>();
+    let sheaves =
+        share(marks.iter().flat_map(|m| m.chunks(count.div_ceil(parts).max(1))), workers, |s| {
+            Sheaf::new(s, view, &fit)
+        });
 
-    let row = pixmap.width() as usize * 4;
-    let height = pixmap.height() as f32;
-    let first = top.floor().clamp(0.0, height) as usize;
-    let last = bottom.ceil().clamp(0.0, height) as usize;
+    let ready = || sheaves.iter().flat_map(|s| &s.ready);
+    let top = ready().map(|r| r.top).fold(f32::INFINITY, f32::min) / FINE;
+    let bottom = ready().map(|r| r.bottom).fold(f32::NEG_INFINITY, f32::max) / FINE;
+    let first = top.floor().clamp(0.0, height as f32) as usize;
+    let last = bottom.ceil().clamp(0.0, height as f32) as usize;
     if first >= last {
         return;
     }
-    // More bands than workers, because some are emptier than others.
-    let parts = if workers == 1 { 1 } else { workers * 4 };
-    let rows = (last - first).div_ceil(parts).max(16);
-    let width = pixmap.width();
+    // More bands than workers, because some are emptier than others, and short
+    // ones, because their masks stay close to the processor.
+    let rows = (last - first).div_ceil(parts).clamp(16, 64);
+    let row = width * 4;
     let area = &mut pixmap.data_mut()[first * row..last * row];
-    let bands = Mutex::new(area.chunks_mut(row * rows).enumerate());
-    let work = || {
-        loop {
-            // The lock is held to take a band, not to paint it.
-            let next = bands.lock().ok().and_then(|mut b| b.next());
-            let Some((i, data)) = next else { break };
-            let (top, rows) = (first + i * rows, data.len() / row);
-            let Some(mut band) = PixmapMut::from_bytes(data, width, rows as u32) else { break };
-            for r in &ready {
-                r.paint(&mut band, top as f32, rows as f32, view);
+    share(area.chunks_mut(row * rows).enumerate(), workers, |(i, band)| {
+        let top = first + i * rows;
+        let mut mask = Mask::new(width, top, band.len() / row);
+        let (from, to) = (top as f32 * FINE, (top + band.len() / row) as f32 * FINE);
+        for sheaf in &sheaves {
+            for r in sheaf.ready.iter().filter(|r| r.bottom >= from && r.top <= to) {
+                mask.paint(&sheaf.pool, &sheaf.pool.outlines[r.outlines.clone()], &r.ink, band);
             }
         }
-    };
-    std::thread::scope(|scope| {
-        for _ in 1..workers {
-            scope.spawn(work);
-        }
-        work();
     });
 }
 
-/// A shape with the rows it covers, in pixels.
-struct Ready<'a> {
-    shape: &'a Shape,
-    contours: Vec<(f32, f32, &'a Contour)>,
-    paint: Paint<'static>,
+/// Hands out work to threads, and gives the results in order.
+pub(crate) fn share<T: Send, R: Send>(
+    work: impl Iterator<Item = T> + Send,
+    workers: usize,
+    run: impl Fn(T) -> R + Sync,
+) -> Vec<R> {
+    if workers == 1 || work.size_hint().1.is_some_and(|n| n < 2) {
+        return work.map(run).collect();
+    }
+    let work = Mutex::new(work.enumerate());
+    let hand = || {
+        let mut done = Vec::new();
+        loop {
+            // The lock is held to take something, not to work on it.
+            let next = work.lock().ok().and_then(|mut w| w.next());
+            let Some((i, item)) = next else { break done };
+            done.push((i, run(item)));
+        }
+    };
+    let mut done = std::thread::scope(|scope| {
+        let hands: Vec<_> = (1..workers).map(|_| scope.spawn(hand)).collect();
+        let mut done = hand();
+        for h in hands {
+            done.extend(h.join().unwrap_or_default());
+        }
+        done
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
+/// Some shapes, one after the other, ready to be painted.
+struct Sheaf {
+    pool: Pool,
+    ready: Vec<Ready>,
+}
+
+struct Ready {
+    outlines: Range<usize>,
+    ink: raster::Ink,
+    /// The rows it covers, in fine units.
     top: f32,
     bottom: f32,
 }
 
-impl<'a> Ready<'a> {
-    fn new(shape: &'a Shape, view: &View) -> Self {
-        let margin = shape.margin();
-        let contours: Vec<_> = shape
-            .contours
-            .iter()
-            .filter_map(|c| {
-                let b = Bounds::of(c.points.iter().copied())?.grow(margin);
-                Some((view.row(b.y0), view.row(b.y1), c))
-            })
-            .collect();
-        let top = contours.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
-        let bottom = contours.iter().map(|c| c.1).fold(f32::NEG_INFINITY, f32::max);
-        let erases = view.paper.is_none() && shape.ink == Ink::Paper;
-        let paint = Paint {
-            shader: shader(shape, view.paper.unwrap_or([0; 3])),
-            blend_mode: if erases { BlendMode::DestinationOut } else { BlendMode::SourceOver },
-            anti_alias: true,
-            ..Default::default()
-        };
-        Self { shape, contours, paint, top, bottom }
-    }
-
-    /// Paints what falls in a band. A closed contour that stays out of the band
-    /// has no part in filling it, so only the others are built.
-    fn paint(&self, band: &mut PixmapMut, top: f32, rows: f32, view: &View) {
-        let within = |from: f32, to: f32| to >= top && from <= top + rows;
-        if !within(self.top, self.bottom) {
-            return;
-        }
-        let mut b = PathBuilder::new();
-        for step in
-            self.contours.iter().filter(|c| within(c.0, c.1)).flat_map(|(_, _, c)| c.steps())
-        {
-            match step {
-                Step::Move(p) => b.move_to(p.x, p.y),
-                Step::Line(p) => b.line_to(p.x, p.y),
-                Step::Curve(c, p) => b.quad_to(c.x, c.y, p.x, p.y),
-                Step::Close => b.close(),
+impl Sheaf {
+    fn new(shapes: &[Shape], view: &View, fit: &Fit) -> Self {
+        let mut pool = Pool::default();
+        let mut ready = Vec::with_capacity(shapes.len());
+        for shape in shapes {
+            // A line thinner than a pixel is drawn as wide as one, but fainter.
+            let width = shape.line.map(|w| (w * fit.scale, (w * view.scale).min(1.0)));
+            // Such threads darken where they cross, so each is painted by itself.
+            let thin = width.is_some_and(|w| w.1 < 1.0);
+            let ink = ink(shape, view, width.map_or(1.0, |w| w.1));
+            for part in shape.contours.chunks(if thin { 1 } else { shape.contours.len().max(1) }) {
+                let from = pool.outlines.len();
+                for contour in part {
+                    match width {
+                        Some((width, _)) => pool.stroke(contour, width.max(FINE), fit),
+                        None => pool.fill(contour, fit),
+                    }
+                }
+                let outlines = from..pool.outlines.len();
+                let rows = pool.outlines[outlines.clone()].iter().map(|o| (o.top, o.bottom));
+                if let Some((top, bottom)) = rows.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))) {
+                    ready.push(Ready { outlines, ink: ink.clone(), top, bottom });
+                }
             }
         }
-        let Some(path) = b.finish() else {
-            return;
-        };
-        let transform = Transform::from_scale(view.scale, view.scale)
-            .post_translate(-view.origin.x * view.scale, view.row(0.0) - top);
-        match self.shape.line {
-            Some(width) => {
-                let stroke = Stroke {
-                    width,
-                    line_cap: LineCap::Round,
-                    line_join: LineJoin::Round,
-                    ..Default::default()
-                };
-                band.stroke_path(&path, &self.paint, &stroke, transform, None);
-            }
-            None => band.fill_path(&path, &self.paint, FillRule::Winding, transform, None),
-        }
+        Self { pool, ready }
     }
 }
 
-fn shader(shape: &Shape, paper: Colour) -> Shader<'static> {
-    let [r, g, b] = shape.ink.on(paper);
-    let colour = |share: f32| {
-        Color::from_rgba8(r, g, b, (shape.opacity * share * 255.0).round().clamp(0.0, 255.0) as u8)
+fn ink(shape: &Shape, view: &View, share: f32) -> raster::Ink {
+    let erases = view.paper.is_none() && shape.ink == Ink::Paper;
+    let colour = shape.ink.on(view.paper.unwrap_or([0; 3])).map(|c| f32::from(c) / 255.0);
+    let alpha = shape.opacity.clamp(0.0, 1.0) * share;
+    let Some(Fade { from, to, rest }) = shape.fade else {
+        return raster::Ink::flat(colour, alpha, erases);
     };
-    let point = |p: Point| tiny_skia::Point::from_xy(p.x, p.y);
-    shape
-        .fade
-        .and_then(|f| {
-            LinearGradient::new(
-                point(f.from),
-                point(f.to),
-                vec![GradientStop::new(0.0, colour(1.0)), GradientStop::new(1.0, colour(f.rest))],
-                SpreadMode::Pad,
-                Transform::identity(),
-            )
-        })
-        .unwrap_or(Shader::SolidColor(colour(1.0)))
+    let (dx, dy) = (to.x - from.x, to.y - from.y);
+    let square = (dx * dx + dy * dy).max(1e-6);
+    // From pixels back to the plane, then along the way of the fade.
+    let (x, y) = (dx / square / view.scale, dy / square / view.scale);
+    let start = ((view.origin.x - from.x) * dx + (view.origin.y - from.y) * dy) / square;
+    let slope = Slope { start: alpha, end: alpha * rest.clamp(0.0, 1.0), at: [x, y, start] };
+    raster::Ink::Fading { colour, erases, slope }
 }

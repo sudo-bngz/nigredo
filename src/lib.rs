@@ -16,6 +16,7 @@ pub mod mark;
 pub mod patch;
 pub mod pen;
 pub mod project;
+mod raster;
 pub mod render;
 mod tools;
 pub mod track;
