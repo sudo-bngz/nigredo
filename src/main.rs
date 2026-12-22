@@ -8,6 +8,7 @@ mod music;
 mod projector;
 mod proof;
 mod rack;
+mod sheet;
 mod speaker;
 mod surface;
 mod tablet;
@@ -71,7 +72,7 @@ fn main() -> ExitCode {
         viewport: ViewportBuilder::default()
             .with_title("nigredo")
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([900.0, 480.0]),
+            .with_min_inner_size([980.0, 480.0]),
         ..Default::default()
     };
     match eframe::run_native(

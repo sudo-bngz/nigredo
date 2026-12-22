@@ -7,6 +7,7 @@ use eframe::egui::{
     PopupCloseBehavior, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, UiBuilder, Vec2,
     pos2, vec2,
 };
+use nigredo::export::LONGEST_SIDE;
 use nigredo::patch::{Group, Kind};
 use nigredo::track::Track;
 use nigredo::{Ink, Mirror, Settings, Tool};
@@ -14,6 +15,7 @@ use nigredo::{Ink, Mirror, Settings, Tool};
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::music::OUTLINE;
+use crate::sheet::{SHEETS, Sheet};
 
 const ROW: f32 = 58.0;
 const STRIP: f32 = 26.0;
@@ -203,6 +205,9 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if button(ui, "Clear", false, icons::clear).on_hover_text("New sheet (Cmd/Ctrl N)").clicked() {
         app.new_sheet();
     }
+    let format = button(ui, "Format", true, icons::format);
+    let menu = Popup::menu(&format).frame(menu_frame());
+    menu.close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| formats(app, ui));
     field(ui, "Line Weight", 78.0, 55.0, |ui| stepper(ui, &mut app.line_weight));
     app.sync_line();
     divider(ui);
@@ -298,6 +303,40 @@ fn buttons(app: &mut App, ui: &mut Ui) {
         }
         label(ui, &format!("Seed {}", app.drawing.seed));
     });
+}
+
+fn formats(app: &mut App, ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let size = |s: Sheet| format!("{} × {}", s.width, s.height);
+    if item(ui, icons::format, "The window", "", Some(app.sheet.is_none())).clicked() {
+        app.set_sheet(None);
+        ui.close();
+    }
+    for s in SHEETS {
+        // The density says nothing here, where all is on a screen.
+        let name = s.name.trim_end_matches(", 300 ppi");
+        if item(ui, icons::format, name, &size(s), Some(app.sheet == Some(s))).clicked() {
+            app.set_sheet(Some(s));
+            ui.close();
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(11.0);
+        ui.set_height(30.0);
+        label(ui, "Custom");
+        let current = app.sheet.map_or((1080, 1920), |s| (s.width, s.height));
+        let (mut w, mut h) = current;
+        let side = |v| DragValue::new(v).range(64..=LONGEST_SIDE).suffix(" px");
+        ui.add(side(&mut w));
+        ui.add(side(&mut h));
+        if (w, h) != current {
+            app.set_sheet(Some(Sheet::custom(w, h)));
+        }
+    });
+    let hint = "The center, the thirds, and what Instagram covers. Not exported.";
+    if item(ui, icons::guides, "Guides", "Z", Some(app.guides)).on_hover_text(hint).clicked() {
+        app.guides = !app.guides;
+    }
 }
 
 fn options(app: &mut App, ui: &mut Ui, unit: Unit) {

@@ -3,14 +3,13 @@
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
 use nigredo::geometry::Bounds;
 use nigredo::render::View;
-use nigredo::{Colour, Shape, render};
+use nigredo::{Shape, render};
 use tiny_skia::Pixmap;
 
 pub struct Surface {
     dry: Pixmap,
     shown: Pixmap,
-    paper: Colour,
-    scale: f32,
+    view: View,
     texture: TextureHandle,
     /// Where the wet mark was last drawn, in pixels.
     wet: Option<Area>,
@@ -36,31 +35,23 @@ impl Area {
 }
 
 impl Surface {
-    pub fn new(
-        ctx: &Context,
-        pixels: [u32; 2],
-        scale: f32,
-        paper: Colour,
-        shapes: &[Shape],
-    ) -> Option<Self> {
-        let mut dry = render::paper(pixels[0], pixels[1], paper)?;
-        render::draw(&mut dry, shapes, &View::sheet(paper, scale));
+    pub fn new(ctx: &Context, pixels: [u32; 2], view: View, shapes: &[Shape]) -> Option<Self> {
+        let mut dry = render::paper(pixels[0], pixels[1], view.paper?)?;
+        render::draw(&mut dry, shapes, &view);
         let image = ColorImage::from_rgba_premultiplied(
             [pixels[0] as usize, pixels[1] as usize],
             dry.data(),
         );
         let texture = ctx.load_texture("canvas", image, TextureOptions::NEAREST);
-        Some(Self { shown: dry.clone(), dry, paper, scale, texture, wet: None })
+        Some(Self { shown: dry.clone(), dry, view, texture, wet: None })
     }
 
     pub fn texture(&self) -> &TextureHandle {
         &self.texture
     }
 
-    pub fn fits(&self, pixels: [u32; 2], scale: f32, paper: Colour) -> bool {
-        self.paper == paper
-            && [self.dry.width(), self.dry.height()] == pixels
-            && self.scale == scale
+    pub fn fits(&self, pixels: [u32; 2], view: &View) -> bool {
+        self.view == *view && [self.dry.width(), self.dry.height()] == pixels
     }
 
     /// Shows a mark still being made, in place of its previous state.
@@ -70,14 +61,14 @@ impl Surface {
             return;
         };
         self.restore(dirty);
-        render::draw(&mut self.shown, shapes, &View::sheet(self.paper, self.scale));
+        render::draw(&mut self.shown, shapes, &self.view);
         self.wet = now;
         self.upload(dirty);
     }
 
     /// Fixes a finished mark for good.
     pub fn dry(&mut self, shapes: &[Shape]) {
-        render::draw(&mut self.dry, shapes, &View::sheet(self.paper, self.scale));
+        render::draw(&mut self.dry, shapes, &self.view);
         let dirty = union(self.wet.take(), self.area(shapes));
         if let Some(dirty) = dirty {
             self.restore(dirty);
@@ -87,13 +78,14 @@ impl Surface {
 
     fn area(&self, shapes: &[Shape]) -> Option<Area> {
         let b = shapes.iter().filter_map(Shape::bounds).reduce(Bounds::union)?;
-        let clip = |v: f32, max: u32| (v * self.scale).clamp(0.0, max as f32) as usize;
+        let View { origin, scale, .. } = self.view;
+        let clip = |v: f32, max: u32| (v * scale).clamp(0.0, max as f32) as usize;
         let (w, h) = (self.dry.width(), self.dry.height());
         let area = Area {
-            x0: clip(b.x0, w),
-            y0: clip(b.y0, h),
-            x1: clip(b.x1 + 1.0, w),
-            y1: clip(b.y1 + 1.0, h),
+            x0: clip(b.x0 - origin.x, w),
+            y0: clip(b.y0 - origin.y, h),
+            x1: clip(b.x1 - origin.x + 1.0, w),
+            y1: clip(b.y1 - origin.y + 1.0, h),
         };
         (area.x0 < area.x1 && area.y0 < area.y1).then_some(area)
     }

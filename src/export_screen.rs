@@ -15,6 +15,7 @@ use nigredo::geometry::Bounds;
 use nigredo::{Drawing, Ink};
 
 use crate::proof::{Proof, Prover, on_screen};
+use crate::sheet::{SHEETS, Sheet};
 
 const TEXT: Color32 = Color32::from_rgb(24, 24, 24);
 const FAINT: Color32 = Color32::from_rgb(110, 110, 110);
@@ -36,6 +37,10 @@ pub struct Habits {
     other: Option<Size>,
     /// Which kind `options` and `scale` are for.
     moving: bool,
+    /// The format of the sheet when the size was chosen.
+    sheet: Option<Sheet>,
+    /// Pixels for a point, for a size of 1.
+    unit: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -48,11 +53,37 @@ struct Size {
 
 impl Habits {
     pub fn new(folder: PathBuf) -> Self {
-        Self { options: Options::default(), scale: Some(2.0), folder, other: None, moving: false }
+        Self {
+            options: Options::default(),
+            scale: Some(2.0),
+            folder,
+            other: None,
+            moving: false,
+            sheet: None,
+            unit: 1.0,
+        }
     }
 }
 
 impl Habits {
+    /// Takes the size of the sheet, once for each format: a size that is chosen
+    /// afterwards stays.
+    pub fn sheet(&mut self, sheet: Option<Sheet>, place: Bounds) {
+        let unit = sheet.map_or(1.0, |s| s.width as f32 / (place.x1 - place.x0));
+        if self.sheet == sheet && self.unit == unit {
+            return;
+        }
+        (self.sheet, self.unit) = (sheet, unit);
+        self.other = None;
+        self.moving = false;
+        self.options.area = Area::Sheet;
+        self.scale = Some(if sheet.is_some() { unit } else { 2.0 });
+        self.options.density = sheet.map_or(144, |s| s.density);
+        if self.options.motion() != Motion::Still {
+            self.options.motion = Motion::Still;
+        }
+    }
+
     /// Turns to a film that runs, or back to a still.
     pub fn film(&mut self, runs: bool, seconds: f32) {
         let o = &mut self.options;
@@ -86,22 +117,13 @@ enum Preset {
     Exact(u32, u32, u32),
 }
 
-const PRESETS: [(&str, Preset); 14] = [
-    ("Sheet × 1", Preset::Times(1.0)),
-    ("Sheet × 2", Preset::Times(2.0)),
-    ("Sheet × 4", Preset::Times(4.0)),
-    ("Instagram post, 4:5", Preset::Exact(1080, 1350, 72)),
-    ("Instagram square", Preset::Exact(1080, 1080, 72)),
-    ("Reel or story, 9:16", Preset::Exact(1080, 1920, 72)),
-    ("Full HD", Preset::Exact(1920, 1080, 72)),
-    ("4K", Preset::Exact(3840, 2160, 72)),
-    ("A4 portrait, 300 ppi", Preset::Exact(2480, 3508, 300)),
-    ("A4 landscape, 300 ppi", Preset::Exact(3508, 2480, 300)),
-    ("A3 portrait, 300 ppi", Preset::Exact(3508, 4961, 300)),
-    ("A3 landscape, 300 ppi", Preset::Exact(4961, 3508, 300)),
-    ("12\" record sleeve, 300 ppi", Preset::Exact(3720, 3720, 300)),
-    ("Record label, 300 ppi", Preset::Exact(1181, 1181, 300)),
-];
+/// Multiples of the sheet, then the formats.
+fn presets() -> impl Iterator<Item = (&'static str, Preset)> {
+    let times = [("Sheet × 1", 1.0), ("Sheet × 2", 2.0), ("Sheet × 4", 4.0)];
+    let times = times.into_iter().map(|(name, k)| (name, Preset::Times(k)));
+    let exact = |s: Sheet| (s.name, Preset::Exact(s.width, s.height, s.density));
+    times.chain(SHEETS.into_iter().map(exact))
+}
 
 pub struct ExportScreen {
     habits: Habits,
@@ -126,7 +148,11 @@ pub struct ExportScreen {
 }
 
 impl ExportScreen {
-    pub fn new(ui: &Ui, drawing: &Drawing, sheet: (f32, f32), habits: Habits) -> Self {
+    pub fn new(ui: &Ui, drawing: &Drawing, sheet: Bounds, habits: Habits) -> Self {
+        let ink = match drawing.marks.is_empty() {
+            true => sheet,
+            false => export::area(drawing, (1.0, 1.0), Area::Drawing),
+        };
         let drawing = Arc::new(drawing.clone());
         let light = Color32::from_gray(255);
         let dark = Color32::from_gray(205);
@@ -134,7 +160,7 @@ impl ExportScreen {
         let options =
             TextureOptions { wrap_mode: TextureWrapMode::Repeat, ..TextureOptions::NEAREST };
         Self {
-            sources: [Area::Sheet, Area::Drawing].map(|a| export::area(&drawing, sheet, a)),
+            sources: [sheet, ink],
             name: format!("nigredo-{}", drawing.seed),
             prover: Prover::new(ui.ctx().clone(), drawing.clone()),
             chequers: ui.ctx().load_texture("chequers", tile, options),
@@ -212,8 +238,13 @@ impl ExportScreen {
         if moving == self.habits.moving {
             return;
         }
-        let most = 1080.0 / self.source_size().max_elem();
+        let largest = self.source_size().max_elem();
         let h = &mut self.habits;
+        // A sheet with a format is filmed at its own size, up to that of a reel.
+        let most = match h.sheet {
+            Some(_) => h.unit.min(1920.0 / largest),
+            None => 1080.0 / largest,
+        };
         let o = &mut h.options;
         let now = Size { scale: h.scale, width: o.width, height: o.height, density: o.density };
         let first = Size { scale: Some(most), density: 72, ..now };
@@ -379,8 +410,8 @@ impl ExportScreen {
 
     fn size_settings(&mut self, ui: &mut Ui) {
         heading(ui, "Size");
-        let current = PRESETS.iter().find(|(_, p)| match *p {
-            Preset::Times(k) => self.habits.scale == Some(k),
+        let current = presets().find(|(_, p)| match *p {
+            Preset::Times(k) => self.habits.scale == Some(k * self.habits.unit),
             Preset::Exact(w, h, d) => {
                 let o = &self.habits.options;
                 self.habits.scale.is_none() && (o.width, o.height, o.density) == (w, h, d)
@@ -389,15 +420,15 @@ impl ExportScreen {
         ComboBox::from_id_salt("preset")
             .width(ui.available_width())
             .height(420.0)
-            .selected_text(current.map_or("Custom", |p| p.0))
+            .selected_text(current.as_ref().map_or("Custom", |p| p.0))
             .show_ui(ui, |ui| {
-                for (name, preset) in &PRESETS {
-                    let picked = current.is_some_and(|c| c.0 == *name);
-                    if !ui.selectable_label(picked, *name).clicked() {
+                for (name, preset) in presets() {
+                    let picked = current.as_ref().is_some_and(|c| c.0 == name);
+                    if !ui.selectable_label(picked, name).clicked() {
                         continue;
                     }
-                    match *preset {
-                        Preset::Times(k) => self.habits.scale = Some(k),
+                    match preset {
+                        Preset::Times(k) => self.habits.scale = Some(k * self.habits.unit),
                         Preset::Exact(w, h, density) => {
                             self.habits.scale = None;
                             let o = &mut self.habits.options;

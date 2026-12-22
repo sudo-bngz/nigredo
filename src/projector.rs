@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
 use nigredo::film::Stage;
+use nigredo::geometry::{Bounds, pt};
 use nigredo::render::View;
 use nigredo::{Clock, Drawing, Mark};
 
@@ -17,8 +18,7 @@ struct Shot {
     clock: Clock,
     wet: Option<Mark>,
     size: [u32; 2],
-    /// Pixels per point.
-    scale: f32,
+    view: View,
 }
 
 struct Print {
@@ -35,7 +35,7 @@ pub struct Projector {
     /// The share of the full resolution that the machine can follow.
     quality: f32,
     /// What the last frame asked for shows, to not draw it twice.
-    shown: Option<(Arc<Drawing>, Clock, usize, Vec2, f32)>,
+    shown: Option<(Arc<Drawing>, Clock, usize, Vec2, Bounds, f32)>,
 }
 
 /// Slower than this, frames get coarser.
@@ -48,18 +48,17 @@ impl Projector {
         let (done, prints) = channel();
         // Ends when the projector is dropped, which closes the channel.
         std::thread::spawn(move || {
-            let mut stage: Option<(Arc<Drawing>, [u32; 2], Stage)> = None;
+            let mut stage: Option<(Arc<Drawing>, [u32; 2], View, Stage)> = None;
             while let Ok(shot) = todo.recv() {
-                let ready = stage.as_ref().is_some_and(|(d, size, _)| {
-                    Arc::ptr_eq(d, &shot.drawing) && *size == shot.size
+                let ready = stage.as_ref().is_some_and(|(d, size, view, _)| {
+                    Arc::ptr_eq(d, &shot.drawing) && *size == shot.size && *view == shot.view
                 });
                 if !ready {
-                    let view = View::sheet(shot.drawing.paper, shot.scale);
                     let [w, h] = shot.size;
-                    stage = Stage::new(shot.drawing.clone(), view, w, h)
-                        .map(|s| (shot.drawing.clone(), shot.size, s));
+                    stage = Stage::new(shot.drawing.clone(), shot.view, w, h)
+                        .map(|s| (shot.drawing.clone(), shot.size, shot.view, s));
                 }
-                let Some((_, _, stage)) = &stage else { break };
+                let Some((_, _, _, stage)) = &stage else { break };
                 let start = Instant::now();
                 let frame = stage.frame(shot.clock, shot.wet.as_ref());
                 let size = shot.size.map(|v| v as usize);
@@ -82,7 +81,8 @@ impl Projector {
         drawing: &Arc<Drawing>,
         clock: Clock,
         wet: Option<&Mark>,
-        sheet: Vec2,
+        // How large it is on screen, and what part of the plane it shows.
+        (sheet, place): (Vec2, Bounds),
         runs: bool,
     ) -> Option<&TextureHandle> {
         if let Some(print) = self.prints.try_iter().last() {
@@ -100,8 +100,8 @@ impl Projector {
         }
         let quality = if runs { self.quality } else { 1.0 };
         let samples = wet.map_or(0, |m| m.samples.len());
-        let same = self.shown.as_ref().is_some_and(|(d, c, n, s, q)| {
-            Arc::ptr_eq(d, drawing) && *c == clock && *n == samples && *s == sheet
+        let same = self.shown.as_ref().is_some_and(|(d, c, n, s, p, q)| {
+            Arc::ptr_eq(d, drawing) && *c == clock && *n == samples && *s == sheet && *p == place
                 // A coarse frame is drawn again once the film rests.
                 && (runs || *q == quality)
         });
@@ -109,10 +109,15 @@ impl Projector {
             let scale = ctx.pixels_per_point() * quality;
             let size = sheet * scale;
             let size = [size.x, size.y].map(|v| (v.round() as u32).max(1));
+            let view = View {
+                origin: pt(place.x0, place.y0),
+                scale: size[0] as f32 / (place.x1 - place.x0),
+                paper: Some(drawing.paper),
+            };
             let wet = wet.cloned();
-            let shot = Shot { drawing: drawing.clone(), clock, wet, size, scale };
+            let shot = Shot { drawing: drawing.clone(), clock, wet, size, view };
             self.busy = self.shots.send(shot).is_ok();
-            self.shown = Some((drawing.clone(), clock, samples, sheet, quality));
+            self.shown = Some((drawing.clone(), clock, samples, sheet, place, quality));
         }
         self.texture.as_ref()
     }

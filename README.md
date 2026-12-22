@@ -68,6 +68,7 @@ strip below shows the options of whatever is active.
 | `t` | opacity: 100, 50 or 15 % |
 | `space` | patch: modules and cables |
 | `enter` | play and pause |
+| `z` | guides: center, thirds, the zones that Instagram covers |
 | `r` | reroll: the same gestures, with new chance |
 | `e` | export |
 | `cmd`/`ctrl` `n` | clear; the sheet is gone unless exported |
@@ -75,6 +76,11 @@ strip below shows the options of whatever is active.
 | `h` | help |
 
 Changing the background colour also changes everything drawn with it.
+
+**Format** gives the sheet a real size: a reel, a post, HD, A4, A3, a record sleeve or
+your own. What is on the sheet is what is exported.
+
+![A reel on its grey table, with guides](docs/format.png)
 
 Affects add up. Displace and Glitch belong to the drawing, not to the mark:
 everything is bent and cut in the same places.

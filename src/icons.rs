@@ -381,3 +381,29 @@ pub fn note(p: &Painter, r: Rect, c: Color32) {
     p.circle_filled(at(r, 6.6, 18.4), r.width() / 8.0, c);
     p.circle_filled(at(r, 16.6, 16.4), r.width() / 8.0, c);
 }
+
+/// A sheet between its corners.
+pub fn format(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 16.0, c);
+    p.rect_stroke(
+        Rect::from_min_max(at(r, 7.0, 4.0), at(r, 17.0, 20.0)),
+        0.0,
+        line,
+        StrokeKind::Middle,
+    );
+    for (x, y, dx, dy) in [(3.0, 7.0, 0.0, 10.0), (21.0, 7.0, 0.0, 10.0)] {
+        p.line_segment([at(r, x, y), at(r, x + dx, y + dy)], line);
+    }
+}
+
+pub fn guides(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 18.0, c);
+    p.rect_stroke(
+        Rect::from_min_max(at(r, 4.0, 4.0), at(r, 20.0, 20.0)),
+        0.0,
+        line,
+        StrokeKind::Middle,
+    );
+    p.line_segment([at(r, 12.0, 8.0), at(r, 12.0, 16.0)], line);
+    p.line_segment([at(r, 8.0, 12.0), at(r, 16.0, 12.0)], line);
+}
