@@ -747,10 +747,9 @@ impl Rack {
             t.kind == module.kind && usize::from(t.nth) == nth && usize::from(t.knob) == i
         };
         if let Some(turned) = live.turned.iter().find(same) {
-            // As Ableton shows it: this knob follows a line.
-            let red = Color32::from_rgb(214, 62, 48);
-            ui.painter().circle_filled(centre + vec2(-15.0, -11.0), 3.0, red);
-            ui.painter().circle_filled(centre + needle(turned.position) * 16.0, 2.6, red);
+            // This knob follows a line of the arrangement: a ring, and where it is now.
+            ui.painter().circle_stroke(centre, 14.5, Stroke::new(1.5, GESTURE));
+            ui.painter().circle_filled(centre + needle(turned.position) * 14.5, 3.0, GESTURE);
         }
 
         let value = reading(knob.value(position));
