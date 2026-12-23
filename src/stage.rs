@@ -1,7 +1,7 @@
 //! Live: each layer or group is a pad that starts and stops on the beat, in front of
 //! people, on a second window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -17,7 +17,7 @@ use nigredo::geometry::{Bounds, pt};
 use nigredo::live::{Light, Pad, Scene, Show, beats};
 use nigredo::render::View;
 use nigredo::timeline::{Target, Way};
-use nigredo::{Clock, Drawing, Mark, Placed};
+use nigredo::{Again, Clock, Drawing, Mark, Placed};
 
 use crate::app::App;
 use crate::effects::{Subject, push};
@@ -33,6 +33,10 @@ struct Reel {
     take: Arc<Take>,
     /// What it will be once enough of it is drawn.
     next: Option<Arc<Take>>,
+    /// What it was before, to go back to it at once. The first one stays.
+    past: Vec<Arc<Take>>,
+    /// The one whose frame the graphics card has.
+    held: Option<Arc<Take>>,
     /// The last frame asked for, and the one that the graphics card has.
     asked: Option<(usize, usize)>,
     /// A frame is being unpacked.
@@ -40,7 +44,61 @@ struct Reel {
     small: Option<(TextureHandle, usize, usize)>,
 }
 
+/// How many former loops a pad keeps.
+const PAST: usize = 5;
+/// From this part of its frames on, a loop takes the place of another on stage.
+const FLUID: f32 = 0.5;
+
 impl Reel {
+    fn new(take: Arc<Take>) -> Self {
+        let (next, held, asked, small) = (None, None, None, None);
+        Self { take, next, past: Vec::new(), held, asked, waits: false, small }
+    }
+
+    /// Plays another loop, and keeps the one that it played.
+    fn turn_to(&mut self, take: Arc<Take>) {
+        let old = std::mem::replace(&mut self.take, take);
+        if old.share() >= FLUID {
+            self.past.push(old);
+            if self.past.len() > PAST {
+                self.past.remove(1);
+            }
+        }
+    }
+
+    /// Finds the loop that is the nearest to what the pad is now, and says what has
+    /// to be drawn. Marks that come after the others are sketched meanwhile.
+    fn follow(&mut self, only: Drawing, view: View, size: [u32; 2]) {
+        let fits = |t: &Take| t.view == view && t.drawing.clock == only.clock;
+        let is = |t: &Take| fits(t) && t.drawing.is_same(&only);
+        let leads = |t: &Take| fits(t) && only.follows(&t.drawing);
+        if is(self.latest()) {
+            return;
+        }
+        if is(&self.take) {
+            self.next = None;
+            return;
+        }
+        if let Some(k) = self.past.iter().position(|t| is(t)) {
+            let old = self.past.remove(k);
+            self.next = None;
+            self.turn_to(old);
+            return;
+        }
+        // While the hand goes on, what is being drawn is drawn to its end: it would
+        // never be there otherwise.
+        if !self.next.as_ref().is_some_and(|t| leads(t)) {
+            if !leads(&self.take) {
+                let count = |t: &Take| t.drawing.placed().count();
+                let known = self.past.iter().enumerate().filter(|(_, t)| leads(t));
+                if let Some(k) = known.max_by_key(|(_, t)| count(t)).map(|(k, _)| k) {
+                    let old = self.past.remove(k);
+                    self.turn_to(old);
+                }
+            }
+            self.next = Some(Take::new(only, view, size));
+        }
+    }
     fn latest(&self) -> &Arc<Take> {
         self.next.as_ref().unwrap_or(&self.take)
     }
@@ -63,9 +121,11 @@ pub struct Live {
     reels: HashMap<Pad, Reel>,
     baker: Baker,
     unpacker: Unpacker<(Pad, usize)>,
-    sketcher: Sketcher,
-    /// The marks that the last sketch had, and the pad it was made for.
-    sketched: Option<(Pad, usize)>,
+    sketcher: Sketcher<Pad>,
+    /// The pads that have a sketch on the card, and those that wait for one.
+    sketched: HashSet<Pad>,
+    sketching: HashSet<Pad>,
+    looper: Looper,
     output: Option<Output>,
     black: bool,
     /// How bright it is, on the way to black or back.
@@ -86,6 +146,8 @@ pub struct Live {
 const HEIGHT: f32 = 318.0;
 const HEAD: f32 = 36.0;
 const SCENES: f32 = 36.0;
+/// How wide the looper is, beside the scenes.
+const LOOPER: f32 = 468.0;
 
 /// The keys of the pads by their place, as they are on an American keyboard.
 const KEYS: [Key; 19] = [
@@ -139,7 +201,9 @@ impl Live {
             baker: Baker::new(),
             unpacker: Unpacker::new(),
             sketcher: Sketcher::new(),
-            sketched: None,
+            sketched: HashSet::new(),
+            sketching: HashSet::new(),
+            looper: Looper { on: false, every: None, fades: Some(4.0), pass: None },
             output: None,
             black: false,
             light: 1.0,
@@ -175,32 +239,23 @@ impl Live {
         for pad in pads {
             let mut only = d.only(pad);
             only.clock = Clock { now: 0.0, length };
-            let same = |t: &Take| {
-                t.drawing.is_same(&only)
-                    && t.drawing.clock == only.clock
-                    && t.view == view
-                    && t.size == size
-            };
             match self.reels.get_mut(&pad) {
-                Some(reel) if same(reel.latest()) => {}
-                // Another way to undo: what plays is right again.
-                Some(reel) if same(&reel.take) => reel.next = None,
-                Some(reel) if reel.take.size == size => {
-                    reel.next = Some(Take::new(only, view, size));
-                }
+                Some(reel) if reel.take.size == size => reel.follow(only, view, size),
                 _ => {
-                    let take = Take::new(only, view, size);
-                    let reel = Reel { take, next: None, asked: None, waits: false, small: None };
-                    self.reels.insert(pad, reel);
+                    self.reels.insert(pad, Reel::new(Take::new(only, view, size)));
                 }
             }
         }
         for (pad, reel) in &mut self.reels {
             let on = self.show.light(*pad) != Light::Off;
             // On stage, the old loop stays until the new one is as fluid, or nearly.
-            let ready = |t: &Arc<Take>| t.share() >= if on { 0.5 } else { 0.0 };
+            if !on {
+                reel.held = None;
+            }
+            // One that is off is soon there: its marks are sketched until then.
+            let ready = |t: &Arc<Take>| t.share() >= if on { FLUID } else { 0.01 };
             if let Some(next) = reel.next.take_if(|t| ready(t)) {
-                reel.take = next;
+                reel.turn_to(next);
             }
             for take in reel.next.iter().chain([&reel.take]) {
                 take.on.store(on, Ordering::Relaxed);
@@ -217,28 +272,98 @@ impl Live {
     /// The marks that the loop of a pad does not have yet, if that is all that has
     /// changed.
     fn fresh(&self, d: &Drawing, pad: Pad, wet: Option<&Mark>) -> Option<Drawing> {
-        let take = &self.reels.get(&pad)?.take;
+        let reel = self.reels.get(&pad)?;
+        let take = reel.held.as_ref().unwrap_or(&reel.take);
         let mut only = d.only(pad);
         only.clock = take.drawing.clock;
-        let mine = d.layers_of(pad).iter().position(|i| *i == d.active)?;
-        let old = &take.drawing.layers.get(mine)?.marks;
-        let new = &only.layers[mine].marks;
-        let same = |(a, b): (&Placed, &Placed)| a.id == b.id && Arc::ptr_eq(&a.mark, &b.mark);
-        let mut more = Vec::new();
-        if old.len() < new.len() && old.iter().zip(new).all(same) {
-            more.extend(new[old.len()..].iter().cloned());
+        // Marks that went are still in it, for a moment.
+        let more = only.follows(&take.drawing);
+        for (layer, old) in only.layers.iter_mut().zip(&take.drawing.layers) {
+            if more {
+                layer.marks.drain(..old.marks.len());
+            } else {
+                layer.marks.clear();
+            }
         }
         if let Some(wet) = wet.filter(|w| !w.samples.is_empty()) {
-            let mark = Arc::new(wet.clone());
-            more.push(Placed { id: d.next_id(), maker: None, mark });
+            let mine = d.layers_of(pad).iter().position(|i| *i == d.active)?;
+            // Under the hand it is whole: it loops once it is let go.
+            let mark = Arc::new(Mark { again: None, ..wet.clone() });
+            only.layers.get_mut(mine)?.marks.push(Placed { id: d.next_id(), maker: None, mark });
         }
-        if more.is_empty() {
-            return None;
-        }
-        only.layers.iter_mut().for_each(|l| l.marks.clear());
-        only.layers[mine].marks = more;
-        Some(only)
+        only.layers.iter().any(|l| !l.marks.is_empty()).then_some(only)
     }
+
+    /// How many beats a pad has played, or would have if it had begun with the clock.
+    fn since(&self, pad: Pad) -> f64 {
+        self.show.pose(pad).map_or(self.show.beat(), |(_, since)| since)
+    }
+}
+
+/// What makes the gestures of the hand come back.
+struct Looper {
+    on: bool,
+    /// After how many beats, or `None` for the whole loop.
+    every: Option<u32>,
+    /// How many beats they take to fade, or `None` to stay until they begin again.
+    fades: Option<f32>,
+    /// The turn of the last gesture: its pad, which one, and its number.
+    pass: Option<(Pad, i64, u32)>,
+}
+
+/// The pad that the hand draws on.
+fn under_hand(d: &Drawing) -> Pad {
+    let layer = &d.layers[d.active];
+    layer.group.map_or(Pad::Layer(layer.id), Pad::Group)
+}
+
+/// How the mark that the hand begins now comes back, if it does.
+pub fn again(app: &mut App) -> Option<Again> {
+    let round = beats(app.length, app.music.tempo);
+    let d = &app.drawing;
+    let live = app.live.as_mut().filter(|l| l.looper.on)?;
+    let pad = under_hand(d);
+    if live.show.light(pad) == Light::Off {
+        // With nothing else on it, there is no reason to wait.
+        let marks = d.layers_of(pad).into_iter().flat_map(|i| &d.layers[i].marks);
+        if marks.into_iter().all(|p| p.mark.again.is_some()) {
+            live.show.start_now(pad);
+        }
+    }
+    let since = live.since(pad);
+    let every = live.looper.every.map_or(round, f64::from).min(round);
+    let times = (round / every).round().max(1.0);
+    let turn = (since / round * times).floor() as i64;
+    let pass = match live.looper.pass {
+        Some((p, t, n)) if (p, t) == (pad, turn) => n,
+        _ => last_pass(d).map_or(1, |n| n + 1),
+    };
+    live.looper.pass = Some((pad, turn, pass));
+    Some(Again {
+        at: (since / round).fract() as f32,
+        pace: (f64::from(live.show.tempo) / 60.0 / round) as f32,
+        times: times as u32,
+        fades: live.looper.fades.map(|f| f / round as f32),
+        pass,
+    })
+}
+
+/// What to say when only the one who plays sees what the hand draws.
+pub fn unseen(app: &App) -> Option<String> {
+    let live = app.live.as_ref()?;
+    let pad = under_hand(&app.drawing);
+    let subject = match pad {
+        Pad::Layer(_) => Subject::Layer,
+        Pad::Group(id) => Subject::Group(id),
+    };
+    let name = subject.name(&app.drawing);
+    (live.show.light(pad) == Light::Off)
+        .then(|| format!("{name} is off: people will see this when you start it."))
+}
+
+/// The number of the last turn on the layer that the hand draws on.
+fn last_pass(d: &Drawing) -> Option<u32> {
+    d.layers[d.active].marks.iter().filter_map(|p| p.mark.again.map(|a| a.pass)).max()
 }
 
 impl App {
@@ -311,6 +436,7 @@ impl App {
                 // One of a loop that was dropped meanwhile would jump back.
                 if of == Arc::as_ptr(&reel.take) as usize {
                     gpu.take(Ink::Loop(pad), ready.area, &ready.pixels)?;
+                    reel.held = Some(reel.take.clone());
                 }
             }
         }
@@ -334,26 +460,26 @@ impl App {
         }
 
         // What the hand makes comes at once, before it is in the loop.
-        let layer = &d.layers[d.active];
-        let mine = layer.group.map_or(Pad::Layer(layer.id), Pad::Group);
-        let wet = self.wet.as_ref().filter(|_| !self.blind);
-        let fresh = live.fresh(d, mine, wet);
+        let mine = under_hand(d);
         for ready in live.sketcher.done.try_iter() {
-            live.sketcher.busy = false;
-            gpu.take(Ink::Sketch, ready.area, &ready.pixels)?;
-            live.sketched = Some((mine, 0));
+            live.sketching.remove(&ready.key);
+            gpu.take(Ink::Sketch(ready.key), ready.area, &ready.pixels)?;
+            live.sketched.insert(ready.key);
         }
-        let since = live.show.pose(mine).map_or(live.show.beat(), |(_, since)| since);
-        match fresh {
-            Some(only) if !live.sketcher.busy => {
-                let now = (since / round).fract() as f32 * self.length;
+        for pad in d.pads() {
+            let wet = self.wet.as_ref().filter(|_| pad == mine && !self.blind);
+            // The others are seen once they are in their loops.
+            let shows = pad == mine || live.show.light(pad) != Light::Off;
+            let Some(only) = live.fresh(d, pad, wet).filter(|_| shows) else {
+                live.sketched.remove(&pad);
+                continue;
+            };
+            if live.sketching.insert(pad) {
+                let now = (live.since(pad) / round).fract() as f32 * self.length;
                 let clock = Clock { now, length: self.length };
-                live.sketcher.ask(Arc::new(only), view, size, clock);
+                live.sketcher.ask(pad, Arc::new(only), view, size, clock);
             }
-            Some(_) => {}
-            None => live.sketched = None,
         }
-        let sketch = live.sketched.is_some_and(|(pad, _)| pad == mine) && gpu.has(Ink::Sketch);
 
         let mut plates = Vec::new();
         for pad in d.pads() {
@@ -375,14 +501,17 @@ impl App {
             if gpu.has(Ink::Loop(pad)) {
                 plates.push(Plate { ink: Ink::Loop(pad), pose, blend });
             }
-            if sketch && pad == mine {
-                plates.push(Plate { ink: Ink::Sketch, pose, blend });
+            let ink = Ink::Sketch(pad);
+            if live.sketched.contains(&pad) && gpu.has(ink) {
+                plates.push(Plate { ink, pose, blend });
             }
         }
-        let ghost = sketch && live.show.pose(mine).is_none();
+        let ghost = Some(mine).filter(|p| {
+            live.sketched.contains(p) && gpu.has(Ink::Sketch(*p)) && live.show.pose(*p).is_none()
+        });
         gpu.keep(|ink| match ink {
             Ink::Loop(pad) => live.show.light(*pad) != Light::Off,
-            Ink::Sketch => true,
+            Ink::Sketch(pad) => live.sketched.contains(pad),
         });
         // An effect that lives goes round with the loop, from the first beat.
         let now = (live.show.beat() / round).fract() as f32 * self.length;
@@ -482,6 +611,25 @@ impl App {
         }
     }
 
+    /// Removes the last turn of the looper on this layer, or all of them.
+    fn drop_loops(&mut self, all: bool) {
+        if self.wet.is_some() {
+            return;
+        }
+        let Some(last) = last_pass(&self.drawing) else {
+            self.note = "Nothing loops on this layer.".into();
+            return;
+        };
+        self.remember(icons::back, if all { "Clear the loops" } else { "Undo a turn" });
+        self.settle();
+        let layer = &mut self.drawing.layers[self.drawing.active];
+        layer.marks.retain(|p| p.mark.again.is_none_or(|a| !all && a.pass != last));
+        if let Some(live) = &mut self.live {
+            live.looper.pass = None;
+        }
+        self.changed();
+    }
+
     /// Whether this was a key of the live view.
     fn live_key(&mut self, event: &Event, time: f64) -> bool {
         let Some(live) = &mut self.live else {
@@ -508,8 +656,13 @@ impl App {
             live.show.tap(time);
         } else if place == Key::B && !repeat {
             live.black = !live.black;
+        } else if place == Key::N && !repeat {
+            live.looper.on = !live.looper.on;
+        } else if place == Key::Backspace && !repeat {
+            self.drop_loops(false);
         } else {
-            return matches!(place, Key::Space | Key::B | Key::Enter);
+            let mine = [Key::Space, Key::B, Key::N, Key::Backspace, Key::Enter];
+            return mine.contains(&place);
         }
         true
     }
@@ -542,6 +695,8 @@ enum Wish {
     Renew(usize),
     Rename(usize),
     Remove(usize),
+    DropTurn,
+    DropAll,
     Close,
 }
 
@@ -570,9 +725,17 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
     head.spacing_mut().item_spacing.x = 8.0;
     show_head(app, &mut head, &mut live, &mut wish);
     let (scenes, pads) = rest.split_top_bottom_at_y(rest.top() + SCENES);
+    let (scenes, looper) = scenes.split_left_right_at_x(scenes.right() - LOOPER);
+    let mut looper = ui.new_child(child(looper, "looper"));
+    show_looper(app, &mut looper, &mut live.looper, &mut wish);
     let mut scenes = ui.new_child(child(scenes, "live scenes"));
-    scenes.spacing_mut().item_spacing.x = 6.0;
-    show_scenes(app, &mut scenes, &live, &mut wish);
+    // There may be more than there is room for.
+    ScrollArea::horizontal().auto_shrink(false).id_salt("scenes").show(&mut scenes, |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            show_scenes(app, ui, &live, &mut wish);
+        });
+    });
     let mut pads = ui.new_child(UiBuilder::new().max_rect(pads.shrink2(vec2(12.0, 0.0))));
     ScrollArea::vertical().auto_shrink(false).id_salt("pads").show(&mut pads, |ui| {
         show_pads(app, ui, &live, &mut wish);
@@ -716,6 +879,89 @@ fn show_menu(ui: &mut Ui, live: &mut Live) {
     {
         if item(ui, icons::eye, name, hint, Some(live.draft == draft)).clicked() {
             live.draft = draft;
+        }
+    }
+}
+
+fn show_looper(app: &App, ui: &mut Ui, looper: &mut Looper, wish: &mut Option<Wish>) {
+    ui.spacing_mut().item_spacing.x = 7.0;
+    let font = FontId::proportional(12.5);
+    let words = ui.painter().layout_no_wrap("Loop my hand".into(), font, skin().text);
+    let size = vec2(words.size().x + 31.0, 25.0);
+    let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if looper.on {
+        PRESSED
+    } else if hit.hovered() {
+        skin().lifted
+    } else {
+        skin().plate
+    };
+    ui.painter().rect_filled(r, 4.0, fill);
+    let c = pos2(r.left() + 13.0, r.center().y);
+    if looper.on {
+        ui.painter().circle_filled(c, 5.0, skin().alert);
+    } else {
+        ui.painter().circle_stroke(c, 4.5, Stroke::new(1.5, skin().dim));
+    }
+    let ink = if looper.on { Color32::WHITE } else { skin().text };
+    let at = pos2(r.left() + 24.0, r.center().y - words.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(at, words, ink);
+    let hint = "What you draw comes back in time, again and again (N)";
+    if hit.on_hover_text(hint).clicked() {
+        looper.on = !looper.on;
+    }
+
+    let round = beats(app.length, app.music.tempo) as u32;
+    let long = |n: u32| match n {
+        1 => "1 beat".to_owned(),
+        2 | 3 => format!("{n} beats"),
+        4 => "1 bar".to_owned(),
+        n if n.is_multiple_of(4) => format!("{} bars", n / 4),
+        n => format!("{n} beats"),
+    };
+    let now = looper.every.filter(|e| round.is_multiple_of(*e) && *e < round);
+    let text = format!("Every {} \u{23f7}", long(now.unwrap_or(round)));
+    let menu = push(ui, &text).on_hover_text("How long before a gesture comes back");
+    Popup::menu(&menu).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let short = [1, 2, 4, 8, 16, 32].into_iter();
+        for n in short.filter(|n| *n < round && round.is_multiple_of(*n)) {
+            if item(ui, icons::steps, &long(n), "", Some(now == Some(n))).clicked() {
+                looper.every = Some(n);
+            }
+        }
+        let hint = "the length of the film";
+        if item(ui, icons::steps, &long(round), hint, Some(now.is_none())).clicked() {
+            looper.every = None;
+        }
+    });
+
+    let named = |f: Option<f32>| match f {
+        None => "Stays".to_owned(),
+        Some(0.5) => "Fades in \u{bd} beat".to_owned(),
+        Some(1.0) => "Fades in 1 beat".to_owned(),
+        Some(f) => format!("Fades in {f:.0} beats"),
+    };
+    let text = format!("{} \u{23f7}", named(looper.fades));
+    let menu = push(ui, &text).on_hover_text("What becomes of a gesture once it is drawn");
+    Popup::menu(&menu).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for fades in [None, Some(0.5), Some(1.0), Some(2.0), Some(4.0), Some(8.0)] {
+            let hint = if fades.is_none() { "until it begins again" } else { "" };
+            let on = Some(looper.fades == fades);
+            if item(ui, icons::eye, &named(fades), hint, on).clicked() {
+                looper.fades = fades;
+            }
+        }
+    });
+    if last_pass(&app.drawing).is_some() {
+        let hint = "Takes away what you drew in the last turn (Backspace)";
+        if push(ui, "Undo turn").on_hover_text(hint).clicked() {
+            *wish = Some(Wish::DropTurn);
+        }
+        let hint = "Takes away all that loops on this layer";
+        if push(ui, "Clear").on_hover_text(hint).clicked() {
+            *wish = Some(Wish::DropAll);
         }
     }
 }
@@ -955,6 +1201,82 @@ fn grant(app: &mut App, wish: Wish) {
             app.remember_on(icons::live, "Remove scene", &name);
             app.drawing.scenes.remove(i);
         }
+        Wish::DropTurn => app.drop_loops(false),
+        Wish::DropAll => app.drop_loops(true),
         Wish::Close => app.toggle_live(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nigredo::{Sample, Settings};
+
+    const VIEW: View = View { origin: pt(0.0, 0.0), scale: 1.0, paper: None };
+
+    fn stroke(d: &mut Drawing, pass: Option<u32>) {
+        let samples = (0..8).map(|i| Sample {
+            at: pt(10.0 + i as f32 * 5.0, 30.0),
+            time: i as f32 * 0.05,
+            pressure: None,
+            sound: 0.0,
+        });
+        let samples = samples.collect();
+        let again = pass.map(|pass| Again { at: 0.0, pace: 1.0, times: 1, fades: None, pass });
+        d.draw(Mark {
+            settings: Settings::default(),
+            patch: None,
+            samples,
+            centre: pt(0.0, 0.0),
+            again,
+        });
+    }
+
+    fn drawn(t: &Arc<Take>) {
+        let baker = Baker::new();
+        baker.want(vec![t.clone()]);
+        let start = Instant::now();
+        while t.share() < 1.0 {
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_pad_goes_back_at_once_and_a_jam_does_not_stop_its_loop() {
+        let mut d = Drawing::with_seed(1);
+        d.clock.length = 1.0;
+        stroke(&mut d, None);
+        let first = d.clone();
+        let mut reel = Reel::new(Take::new(d.clone(), VIEW, [64, 48]));
+        let go = |reel: &mut Reel, d: &Drawing| reel.follow(d.clone(), VIEW, [64, 48]);
+        let base = reel.take.clone();
+        drawn(&base);
+
+        // Two gestures: the loop with the first one goes on being drawn.
+        stroke(&mut d, Some(1));
+        go(&mut reel, &d);
+        let one = reel.next.clone().unwrap();
+        stroke(&mut d, Some(2));
+        go(&mut reel, &d);
+        assert!(Arc::ptr_eq(reel.next.as_ref().unwrap(), &one));
+        drawn(&one);
+        let next = reel.next.take().unwrap();
+        reel.turn_to(next);
+        go(&mut reel, &d);
+        assert_eq!(reel.next.as_ref().unwrap().drawing.layers[0].marks.len(), 3);
+
+        // The last one goes: what plays is right already.
+        d.layers[0].marks.pop();
+        go(&mut reel, &d);
+        assert!(Arc::ptr_eq(&reel.take, &one) && reel.next.is_none());
+        // All of them: the first loop comes back, without waiting.
+        go(&mut reel, &first);
+        assert!(Arc::ptr_eq(&reel.take, &base) && reel.next.is_none());
+        // One of the middle goes, and one comes: the nearest plays meanwhile.
+        stroke(&mut d, Some(3));
+        d.layers[0].marks.remove(1);
+        go(&mut reel, &d);
+        assert!(Arc::ptr_eq(&reel.take, &base) && reel.next.is_some());
     }
 }

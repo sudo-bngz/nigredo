@@ -25,7 +25,7 @@ fn stroke(tool: Tool, ink: Ink, y: f32, start: f32) -> Mark {
         })
         .collect();
     let settings = Settings { tool, ink, size: 30.0, ..Settings::default() };
-    Mark { settings, patch: None, samples, centre: pt(150.0, 100.0) }
+    Mark { settings, patch: None, samples, centre: pt(150.0, 100.0), again: None }
 }
 
 fn drawing() -> Drawing {

@@ -15,7 +15,7 @@ use crate::effect::{Effect, number};
 use crate::geometry::{Bounds, Point, pt};
 use crate::layer::{Blend, Group, Layer, Placed};
 use crate::live::Scene;
-use crate::mark::{Colour, Mark, Sample, Settings};
+use crate::mark::{Again, Colour, Mark, Sample, Settings};
 use crate::patch::Patch;
 use crate::timeline::{Clip, Lane};
 
@@ -214,6 +214,8 @@ struct FileMark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     patch: Option<usize>,
     centre: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    again: Option<Again>,
     /// Across, down, time, pressure and sound of each reading.
     samples: Vec<(f32, f32, f32, Option<f32>, f32)>,
 }
@@ -523,6 +525,7 @@ fn write_mark(p: &Placed, shelf: &mut Shelf) -> FileMark {
         settings: m.settings,
         patch: m.patch.as_ref().map(|p| shelf.place(p)),
         centre: [m.centre.x, m.centre.y],
+        again: m.again,
         samples: m.samples.iter().map(|s| (s.at.x, s.at.y, s.time, s.pressure, s.sound)).collect(),
     }
 }
@@ -546,9 +549,20 @@ fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) 
         patch: patch(m.patch),
         samples,
         centre: Point { x, y },
+        again: m.again.map(repaired_again),
     };
     // Leaves room for the marks to come.
     Placed { id: m.id.min(usize::MAX / 2), maker: m.maker, mark: Arc::new(mark) }
+}
+
+fn repaired_again(a: Again) -> Again {
+    Again {
+        at: within(a.at, 0.0, 1.0, 0.0),
+        pace: within(a.pace, 1e-4, 100.0, 0.1),
+        times: a.times.clamp(1, 64),
+        fades: a.fades.map(|f| within(f, 0.0, 1.0, 0.1)),
+        pass: a.pass,
+    }
 }
 
 /// A layer without its marks.

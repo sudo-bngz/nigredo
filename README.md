@@ -110,6 +110,12 @@ click or its letter starts and stops on the beat, with a transition. A **scene**
 set of pads under one digit. The space bar taps the tempo, `b` goes to black, and
 **Output** opens the window for the projector. You can draw meanwhile.
 
+**Loop my hand** (`n`) records gestures as you make them: each one comes back in time,
+every beat, bar or loop, then fades or stays. Draw over them turn after turn, take the
+last turn away with backspace, or clear them all. They loop in films and exports too.
+
+![The looper: three gestures on a layer of their own, drawn again every bar](docs/loop.png)
+
 Loops are drawn beforehand, in the background, and the graphics card lays them on
 one another. A pad can start before its loop is ready: it is only less fluid.
 

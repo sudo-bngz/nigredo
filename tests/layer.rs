@@ -20,7 +20,7 @@ fn band(ink: Ink, y: f32, start: f32) -> Mark {
         })
         .collect();
     let settings = Settings { tool: Tool::Ink, ink, size: 60.0, chaos: 0.0, ..Settings::default() };
-    Mark { settings, patch: None, samples, centre: pt(100.0, 100.0) }
+    Mark { settings, patch: None, samples, centre: pt(100.0, 100.0), again: None }
 }
 
 /// A red band, and a layer above with a blue one that crosses it.

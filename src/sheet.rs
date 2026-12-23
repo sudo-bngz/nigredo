@@ -146,7 +146,13 @@ mod tests {
                 let at = |x| Sample { at: pt(x, 700.0), time: 0.0, pressure: None, sound: 0.0 };
                 let samples = vec![at(20.0), at(1100.0)];
                 let settings = Settings::default();
-                drawing.draw(Mark { settings, patch: None, samples, centre: centre_was });
+                drawing.draw(Mark {
+                    settings,
+                    patch: None,
+                    samples,
+                    centre: centre_was,
+                    again: None,
+                });
             }
             for sheet in SHEETS {
                 let place = sheet.around(centre_was, &drawing);

@@ -291,7 +291,7 @@ mod tests {
             };
             let samples = (0..30).map(at).collect();
             let settings = Settings { size: 14.0, ..Settings::default() };
-            d.draw(Mark { settings, patch: None, samples, centre: pt(80.0, 60.0) });
+            d.draw(Mark { settings, patch: None, samples, centre: pt(80.0, 60.0), again: None });
         }
         d.layers[0].effects = vec![Effect::new(Filter::Ripple)];
         d.layers[2].group = Some(1);

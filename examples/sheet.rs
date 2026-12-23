@@ -59,7 +59,7 @@ fn main() -> std::io::Result<()> {
             let x = a.sin() * 85.0 * wide + shift;
             (centre.x + x, centre.y - 95.0 * wide + 190.0 * wide * t + (a * 2.0).cos() * 18.0)
         });
-        drawing.draw(Mark { settings, patch: None, samples, centre });
+        drawing.draw(Mark { settings, patch: None, samples, centre, again: None });
     }
     let sheet = (5.0 * CELL, 3.0 * CELL);
     let options = Options { width: 3000, height: 1800, ..Options::default() };

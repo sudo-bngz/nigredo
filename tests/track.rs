@@ -76,7 +76,13 @@ fn drawing(clock: u8) -> Drawing {
         .collect();
     let settings = Settings { size: 8.0, ..Settings::default() };
     let mut d = Drawing::with_seed(4);
-    d.draw(Mark { settings, patch: Some(Arc::new(p)), samples, centre: pt(150.0, 100.0) });
+    d.draw(Mark {
+        settings,
+        patch: Some(Arc::new(p)),
+        samples,
+        centre: pt(150.0, 100.0),
+        again: None,
+    });
     d.excerpt = Some(Excerpt { track: Arc::new(clicks(120.0, 12.0)), from: 2.0, every: None });
     d.clock = Clock { now: 0.0, length: 4.0 };
     d

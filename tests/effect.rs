@@ -20,7 +20,7 @@ fn mark(ink: [u8; 3], y: f32) -> Mark {
         })
         .collect();
     let settings = Settings { ink: Ink::Colour(ink), size: 16.0, ..Settings::default() };
-    Mark { settings, patch: None, samples, centre: pt(100.0, 70.0) }
+    Mark { settings, patch: None, samples, centre: pt(100.0, 70.0), again: None }
 }
 
 /// Three layers of one mark.

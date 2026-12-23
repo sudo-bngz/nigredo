@@ -267,32 +267,34 @@ impl<K: Send + 'static> Unpacker<K> {
     }
 }
 
+type Page<K> = (K, Arc<Drawing>, View, [u32; 2], Clock);
+
 /// Draws what the hand has just made, until it is in its loop.
-pub struct Sketcher {
-    jobs: Sender<(Arc<Drawing>, View, [u32; 2], Clock)>,
-    pub done: Receiver<Ready<()>>,
-    pub busy: bool,
+pub struct Sketcher<K> {
+    jobs: Sender<Page<K>>,
+    pub done: Receiver<Ready<K>>,
 }
 
-impl Sketcher {
+impl<K: Send + 'static> Sketcher<K> {
     pub fn new() -> Self {
-        let (jobs, todo) = channel::<(Arc<Drawing>, View, [u32; 2], Clock)>();
+        let (jobs, todo) = channel::<Page<K>>();
         let (ready, done) = channel();
         std::thread::spawn(move || {
-            while let Ok((drawing, view, [w, h], clock)) = todo.recv() {
+            while let Ok((key, drawing, view, [w, h], clock)) = todo.recv() {
                 let stage = Stage::new(drawing, view, w, h, false);
                 let Some(stage) = stage else { return };
                 let (area, pixels) = crop(&stage.frame(clock, None));
-                if ready.send(Ready { key: (), area, pixels }).is_err() {
+                if ready.send(Ready { key, area, pixels }).is_err() {
                     return;
                 }
             }
         });
-        Self { jobs, done, busy: false }
+        Self { jobs, done }
     }
 
-    pub fn ask(&mut self, drawing: Arc<Drawing>, view: View, size: [u32; 2], clock: Clock) {
-        self.busy = self.jobs.send((drawing, view, size, clock)).is_ok();
+    pub fn ask(&self, key: K, drawing: Arc<Drawing>, view: View, size: [u32; 2], clock: Clock) {
+        // It only fails when the program ends.
+        let _ = self.jobs.send((key, drawing, view, size, clock));
     }
 }
 
@@ -312,7 +314,7 @@ mod tests {
         });
         let settings = Settings { tool: Tool::Ink, size: 9.0, ..Settings::default() };
         let samples = samples.collect();
-        d.draw(Mark { settings, patch: None, samples, centre: pt(80.0, 60.0) });
+        d.draw(Mark { settings, patch: None, samples, centre: pt(80.0, 60.0), again: None });
         if moves {
             d.layers[0].effects = vec![nigredo::Effect::new(nigredo::Filter::Glitch)];
         }

@@ -1538,13 +1538,19 @@ impl App {
                     if let Some(surface) = &mut self.surface {
                         surface.expect(self.settings.ink == Ink::Paper);
                     }
+                    let again = stage::again(self);
                     self.wet = Some(Mark {
                         settings: self.settings,
                         patch: self.playing.then(|| self.bench.patch().clone()),
                         samples: Vec::new(),
                         centre: sheet::centre(self.place),
+                        again,
                     });
                     self.note.clear();
+                    if let Some(note) = stage::unseen(self) {
+                        self.note = note;
+                    }
+                    let layer = &self.drawing.layers[self.drawing.active];
                     let away = self.film.as_ref().is_some_and(|f| layer.pose(f.now).is_none());
                     if away {
                         self.note = format!(

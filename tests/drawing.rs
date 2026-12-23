@@ -29,7 +29,7 @@ fn loop_mark(tool: Tool, samples: usize) -> Mark {
         })
         .collect();
     let settings = Settings { tool, chaos: 0.6, ..Settings::default() };
-    Mark { settings, patch: None, samples, centre: pt(150.0, 150.0) }
+    Mark { settings, patch: None, samples, centre: pt(150.0, 150.0), again: None }
 }
 
 fn shapes(mark: &Mark, seed: u64) -> Vec<Shape> {
