@@ -469,6 +469,29 @@ pub fn unlocked(p: &Painter, r: Rect, c: Color32) {
     lock(p, r, c, 19.5);
 }
 
+pub fn sun(p: &Painter, r: Rect, c: Color32) {
+    p.circle_filled(at(r, 12.0, 12.0), 4.4 * r.width() / 24.0, c);
+    for i in 0..8 {
+        let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        let ray = [7.0, 9.8].map(|d| at(r, 12.0 + cos * d, 12.0 + sin * d));
+        p.line_segment(ray, Stroke::new(1.6, c));
+    }
+}
+
+pub fn moon(p: &Painter, r: Rect, c: Color32) {
+    // Level slices of a disc, up to another disc that hides its side.
+    for i in 0..68 {
+        let y = i as f32 / 4.0 - 8.375;
+        let half = (72.0 - y * y).max(0.0).sqrt();
+        let hides = 46.0 - (y + 2.6).powi(2);
+        let right = if hides > 0.0 { (4.2 - hides.sqrt()).min(half) } else { half };
+        if right > -half {
+            let ends = [at(r, 12.0 - half, 12.0 + y), at(r, 12.0 + right, 12.0 + y)];
+            p.line_segment(ends, Stroke::new(0.36 * r.width() / 24.0, c));
+        }
+    }
+}
+
 /// Clips on three tracks.
 pub fn tracks(p: &Painter, r: Rect, c: Color32) {
     let u = r.width() / 24.0;

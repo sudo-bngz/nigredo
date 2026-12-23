@@ -83,6 +83,9 @@ strip below shows the options of whatever is active.
 | `tab` | hide the toolbar |
 | `h` | help |
 
+**Light** and **Dark**, on the right of the toolbar, change the theme of the interface.
+Nigredo remembers it. The sheet keeps its own color.
+
 Drawing with the background colour erases the layer you are on.
 
 **Format** gives the sheet a real size: a reel, a post, HD, A4, A3, a record sleeve or

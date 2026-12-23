@@ -17,7 +17,8 @@ use nigredo::track::Excerpt;
 use nigredo::{Clock, Scene, Settings};
 
 use crate::icons::{self, Icon};
-use crate::toolbar::{FAINT, PRESSED, TEXT, item, menu_frame};
+use crate::theme::{PRESSED, SCREEN, skin};
+use crate::toolbar::{item, menu_frame};
 
 /// How the presets are laid out in their menu.
 const COLUMNS: [&[Family]; 5] = [
@@ -39,10 +40,6 @@ const FADER: f32 = 21.0;
 const PORT: f32 = 46.0;
 /// How close to a jack a cable is caught.
 const REACH: f32 = 17.0;
-
-const BACK: Color32 = Color32::from_rgb(44, 44, 47);
-const METAL: Color32 = Color32::from_rgb(226, 226, 223);
-const SCREEN: Color32 = Color32::from_rgb(30, 34, 36);
 
 const GESTURE: Color32 = Color32::from_rgb(222, 170, 48);
 const INK: Color32 = Color32::from_rgb(206, 78, 66);
@@ -250,7 +247,7 @@ impl Rack {
         toolbar: &Settings,
     ) -> Answer {
         let area = self.area(canvas);
-        ui.painter().rect_filled(area, 0.0, BACK);
+        ui.painter().rect_filled(area, 0.0, skin().table);
         // Nothing drawn below may be reached through the rack.
         ui.interact(area, Id::unique("rack ground"), Sense::click_and_drag());
         let edge = Rect::from_x_y_ranges(area.x_range(), area.top() - 3.0..=area.top() + 4.0);
@@ -294,7 +291,7 @@ impl Rack {
         toolbar: &Settings,
         answer: &mut Answer,
     ) {
-        ui.painter().rect_filled(area, 0.0, Color32::from_rgb(38, 38, 41));
+        ui.painter().rect_filled(area, 0.0, skin().tabs);
         let row = area.shrink2(vec2(12.0, 0.0));
         let layout = Layout::right_to_left(Align::Center);
         let place = UiBuilder::new().max_rect(row).layout(layout).id_salt("rack side");
@@ -315,7 +312,7 @@ impl Rack {
             }
         }
         side.add_space(6.0);
-        let grey = Color32::from_gray(165);
+        let grey = skin().dim;
         side.label(RichText::new("Knobs change").size(11.5).color(grey));
         let edge = side.min_rect().left() - 12.0;
 
@@ -369,14 +366,14 @@ impl Rack {
             }
             return;
         }
-        let ink = if active { TEXT } else { Color32::from_gray(200) };
+        let ink = if active { skin().text } else { skin().words };
         let mut short: String = name.chars().take(24).collect();
         if short.len() < name.len() {
             short.push('\u{2026}');
         }
         let text = ui.painter().layout_no_wrap(short, FontId::proportional(12.5), ink);
         let marks = if count == 0 { String::new() } else { count.to_string() };
-        let faint = if active { FAINT } else { Color32::from_gray(140) };
+        let faint = if active { skin().faint } else { skin().dim };
         let marks = ui.painter().layout_no_wrap(marks, FontId::proportional(10.5), faint);
         // Room for the cross, whether or not it is seen.
         let closes = tabs.list.len() > 1;
@@ -386,9 +383,9 @@ impl Rack {
         let (r, hit) = ui.allocate_exact_size(size, Sense::click());
         let r = r.translate(vec2(0.0, 2.5));
         let fill = match (active, hit.hovered()) {
-            (true, _) => METAL,
-            (false, true) => Color32::from_rgb(82, 82, 87),
-            (false, false) => Color32::from_rgb(60, 60, 64),
+            (true, _) => skin().plate,
+            (false, true) => skin().tab_hover,
+            (false, false) => skin().tab,
         };
         let round = CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 };
         ui.painter().rect_filled(r, round, fill);
@@ -420,7 +417,7 @@ impl Rack {
         follows: Follows,
         answer: &mut Answer,
     ) {
-        ui.painter().rect_filled(area, 0.0, Color32::from_rgb(58, 58, 62));
+        ui.painter().rect_filled(area, 0.0, skin().head);
         let layout = Layout::left_to_right(Align::Center);
         let place = UiBuilder::new().max_rect(area.shrink2(vec2(12.0, 0.0))).layout(layout);
         let ui = &mut ui.new_child(place.id_salt("rack head"));
@@ -438,7 +435,7 @@ impl Rack {
                         let (r, _) = ui.allocate_exact_size(vec2(290.0, 24.0), Sense::hover());
                         let font = FontId::proportional(11.5);
                         let at = r.left_center() + vec2(12.0, 0.0);
-                        ui.painter().text(at, Align2::LEFT_CENTER, title, font, FAINT);
+                        ui.painter().text(at, Align2::LEFT_CENTER, title, font, skin().faint);
                         for kind in Kind::ALL.into_iter().filter(|k| k.spec().group == group) {
                             let spec = kind.spec();
                             if item(ui, icon(kind), spec.name, spec.about, None).clicked() {
@@ -489,7 +486,7 @@ impl Rack {
                 Follows::All(1) => "Its mark follows the patch.".into(),
                 Follows::All(n) => format!("Its {n} marks follow the patch."),
             };
-            let hint = RichText::new(hint).size(11.5).color(Color32::from_gray(165));
+            let hint = RichText::new(hint).size(11.5).color(skin().dim);
             ui.add(Label::new(hint).truncate());
         });
     }
@@ -519,11 +516,11 @@ impl Rack {
         for top in tops {
             for y in [top - RAIL / 2.0, top + PANEL + RAIL / 2.0] {
                 let bar = Rect::from_x_y_ranges(left..=right, y - RAIL / 2.0..=y + RAIL / 2.0);
-                ui.painter().rect_filled(bar, 0.0, Color32::from_rgb(120, 120, 124));
+                ui.painter().rect_filled(bar, 0.0, skin().rail);
                 let holes =
                     (0..((right - left) / 16.0) as u32).map(|i| left + 8.0 + i as f32 * 16.0);
                 for x in holes {
-                    ui.painter().circle_filled(pos2(x, y), 1.8, Color32::from_rgb(62, 62, 66));
+                    ui.painter().circle_filled(pos2(x, y), 1.8, skin().hole);
                 }
             }
         }
@@ -569,8 +566,8 @@ impl Rack {
         let spec = module.kind.spec();
         let hovered = ui.rect_contains_pointer(r);
         let lifted = self.moving == Some(id);
-        let plate = if lifted { Color32::WHITE } else { METAL };
-        let edge = Stroke::new(1.0, Color32::from_gray(150));
+        let plate = if lifted { skin().lifted } else { skin().plate };
+        let edge = Stroke::new(1.0, skin().edge);
         ui.painter().rect(r, 2.0, plate, edge, StrokeKind::Inside);
         let accent = match spec.group {
             Group::Control => CONTROLS[0],
@@ -587,7 +584,7 @@ impl Rack {
         }
         grip.on_hover_text(spec.about);
         let middle = title.center() + vec2(0.0, 2.0);
-        let ink = if module.off { FAINT } else { TEXT };
+        let ink = if module.off { skin().faint } else { skin().text };
         let font = FontId::proportional(12.5);
         ui.painter().text(middle, Align2::CENTER_CENTER, spec.name, font, ink);
         let mut gone = false;
@@ -596,7 +593,7 @@ impl Rack {
             let light = pos2(r.left() + 12.0, middle.y);
             let hit = Rect::from_center_size(light, Vec2::splat(18.0));
             let power = ui.interact(hit, ident(id, "power", 0), Sense::click());
-            let lit = if module.off { Color32::from_gray(150) } else { accent };
+            let lit = if module.off { skin().off } else { accent };
             ui.painter().circle(light, 4.0, lit, Stroke::new(1.0, Color32::from_gray(90)));
             if power.on_hover_text("On or off").clicked()
                 && let Some(m) = patch.module_mut(id)
@@ -607,7 +604,7 @@ impl Rack {
                 let cross = pos2(r.right() - 11.0, middle.y);
                 let hit = Rect::from_center_size(cross, Vec2::splat(18.0));
                 let out = ui.interact(hit, ident(id, "remove", 0), Sense::click());
-                let ink = if out.hovered() { INK } else { FAINT };
+                let ink = if out.hovered() { INK } else { skin().faint };
                 icons::clear(ui.painter(), Rect::from_center_size(cross, Vec2::splat(11.0)), ink);
                 gone = out.on_hover_text("Take out").clicked();
             }
@@ -624,11 +621,11 @@ impl Rack {
             let place = Rect::from_center_size(pos2(r.center().x, y), vec2(74.0, 16.0));
             let hit = ui.interact(place, ident(id, "switch", i), Sense::click());
             let now = usize::from(module.switches[i]);
-            let fill = if hit.hovered() { Color32::WHITE } else { Color32::from_gray(244) };
+            let fill = if hit.hovered() { skin().hover } else { skin().button };
             ui.painter().rect(place, 8.0, fill, edge, StrokeKind::Inside);
             let font = FontId::proportional(11.0);
             let text = switch.options[now];
-            ui.painter().text(place.center(), Align2::CENTER_CENTER, text, font, TEXT);
+            ui.painter().text(place.center(), Align2::CENTER_CENTER, text, font, skin().text);
             let all = switch.options.join(", ");
             if hit.on_hover_text(all).clicked()
                 && let Some(m) = patch.module_mut(id)
@@ -671,7 +668,7 @@ impl Rack {
 
     fn port(&mut self, ui: &mut Ui, patch: &mut Patch, jack: Jack, name: &str, at: Pos2) {
         let font = FontId::proportional(10.5);
-        ui.painter().text(at - vec2(0.0, 17.0), Align2::CENTER_CENTER, name, font, TEXT);
+        ui.painter().text(at - vec2(0.0, 17.0), Align2::CENTER_CENTER, name, font, skin().text);
         self.jack(ui, patch, jack, at, 8.0);
     }
 
@@ -719,7 +716,7 @@ impl Rack {
         let cable = patch.cable_to(input).copied();
         let font = FontId::proportional(10.5);
         let top = pos2(r.center().x, r.top() + 5.0);
-        ui.painter().text(top, Align2::CENTER_CENTER, knob.name, font, TEXT);
+        ui.painter().text(top, Align2::CENTER_CENTER, knob.name, font, skin().text);
 
         if knob.is_flow() {
             flow_mark(ui.painter(), pos2(r.center().x + 18.0, r.top() + 5.0), live.runs);
@@ -772,9 +769,9 @@ impl Rack {
             let hit = Rect::from_center_size(at, Vec2::splat(18.0));
             let hit = ui.interact(hit, ident(id, "amount", i), Sense::click_and_drag());
             let share = (c.amount + 1.0) / 2.0;
-            ui.painter().circle(at, 6.5, Color32::WHITE, Stroke::new(1.0, Color32::from_gray(90)));
+            ui.painter().circle(at, 6.5, skin().button, Stroke::new(1.0, skin().faint));
             let mark = [at, at + needle(share) * 6.0];
-            ui.painter().line_segment(mark, Stroke::new(1.6, TEXT));
+            ui.painter().line_segment(mark, Stroke::new(1.6, skin().text));
             let turned = turn(ui, &hit, share, 0.5) * 2.0 - 1.0;
             hit.on_hover_text(format!("Amount {:.0} %", c.amount * 100.0));
             if let Some(c) = patch.cables.iter_mut().find(|c| c.to == input) {
@@ -872,7 +869,7 @@ fn width(ui: &Ui, kind: Kind) -> f32 {
     let knobs: f32 = (0..spec.knobs.len()).map(|i| cell(kind, i)).sum();
     let ports = (spec.inputs.len() + spec.outputs.len()) as f32 * PORT;
     let font = FontId::proportional(12.5);
-    let title = ui.painter().layout_no_wrap(spec.name.into(), font, TEXT).size().x + 44.0;
+    let title = ui.painter().layout_no_wrap(spec.name.into(), font, skin().text).size().x + 44.0;
     (knobs + 10.0).max(ports + 4.0).max(title).max(92.0)
 }
 
@@ -935,7 +932,13 @@ fn fader(ui: &mut Ui, patch: &mut Patch, id: u32, i: usize, r: Rect) {
     }
     let font = FontId::proportional(10.5);
     let name = m.kind.spec().knobs[i].name;
-    ui.painter().text(pos2(r.center().x, r.top() + 5.0), Align2::CENTER_CENTER, name, font, TEXT);
+    ui.painter().text(
+        pos2(r.center().x, r.top() + 5.0),
+        Align2::CENTER_CENTER,
+        name,
+        font,
+        skin().text,
+    );
     let bar = slot.shrink2(vec2(4.0, 0.0));
     ui.painter().rect_filled(bar, 2.0, SCREEN);
     let y = slot.bottom() - slot.height() * m.knobs[i];
@@ -968,7 +971,7 @@ pub fn reading(value: f32) -> String {
 
 /// A small triangle beside the name of a knob that works while the film runs.
 fn flow_mark(p: &Painter, at: Pos2, runs: bool) {
-    let ink = if runs { PRESSED } else { FAINT };
+    let ink = if runs { PRESSED } else { skin().faint };
     let tip = [vec2(-2.5, -3.0), vec2(3.0, 0.0), vec2(-2.5, 3.0)].map(|v| at + v);
     p.add(Shape::convex_polygon(tip.to_vec(), ink, Stroke::NONE));
 }
@@ -997,7 +1000,7 @@ fn draw_cable(p: &Painter, a: Pos2, b: Pos2, tint: Color32, glow: f32) {
 fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
     let spec = m.kind.spec();
     if spec.group != Group::Control {
-        let ink = if m.off { FAINT.gamma_multiply(0.5) } else { TEXT };
+        let ink = if m.off { skin().faint.gamma_multiply(0.5) } else { skin().text };
         let place = Rect::from_center_size(r.center(), Vec2::splat(32.0));
         icon(m.kind)(p, place, ink);
         return;
@@ -1037,7 +1040,7 @@ fn display(p: &Painter, patch: &Patch, m: &Module, r: Rect, live: &Live) {
             if live.excerpt.is_none() {
                 let font = FontId::proportional(11.0);
                 let text = "Load a track with Music, above";
-                p.text(r.center(), Align2::CENTER_CENTER, text, font, FAINT);
+                p.text(r.center(), Align2::CENTER_CENTER, text, font, skin().faint);
                 return;
             }
             let step = (r.width() - 6.0) / spec.outputs.len() as f32;
@@ -1098,7 +1101,13 @@ fn presets_menu(ui: &mut Ui, height: f32) -> Option<&'static Preset> {
                         let (r, _) = ui.allocate_exact_size(vec2(168.0, 26.0), Sense::hover());
                         let at = r.left_center() + vec2(12.0, 2.0);
                         let font = FontId::proportional(11.5);
-                        ui.painter().text(at, Align2::LEFT_CENTER, family.name(), font, FAINT);
+                        ui.painter().text(
+                            at,
+                            Align2::LEFT_CENTER,
+                            family.name(),
+                            font,
+                            skin().faint,
+                        );
                         for preset in PRESETS.iter().filter(|p| p.family == *family) {
                             // The icon of the tool it begins with.
                             let made = (preset.make)();
@@ -1120,13 +1129,13 @@ fn presets_menu(ui: &mut Ui, height: f32) -> Option<&'static Preset> {
 
 /// One of several, on the dark head of the rack.
 fn choice(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let ink = if on { Color32::WHITE } else { Color32::from_gray(185) };
+    let ink = if on { Color32::WHITE } else { skin().words };
     let text = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.5), ink);
     let (r, hit) = ui.allocate_exact_size(vec2(text.size().x + 16.0, 20.0), Sense::click());
     let fill = match (on, hit.hovered()) {
         (true, _) => PRESSED,
-        (false, true) => Color32::from_rgb(82, 82, 87),
-        (false, false) => Color32::from_rgb(60, 60, 64),
+        (false, true) => skin().tab_hover,
+        (false, false) => skin().tab,
     };
     ui.painter().rect_filled(r, 3.0, fill);
     ui.painter().galley(r.center() - text.size() / 2.0, text, ink);
@@ -1136,12 +1145,12 @@ fn choice(ui: &mut Ui, text: &str, on: bool) -> Response {
 /// A button on the dark head of the rack.
 fn key(ui: &mut Ui, text: &str) -> Response {
     let font = FontId::proportional(12.0);
-    let ink = if ui.is_enabled() { Color32::from_gray(235) } else { Color32::from_gray(125) };
+    let ink = if ui.is_enabled() { skin().words } else { skin().off };
     let text = ui.painter().layout_no_wrap(text.into(), font, ink);
     let size = text.size() + vec2(18.0, 0.0);
     let (r, hit) = ui.allocate_exact_size(vec2(size.x, 22.0), Sense::click());
     let open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&hit));
-    let fill = if hit.hovered() || open { PRESSED } else { Color32::from_rgb(78, 78, 83) };
+    let fill = if hit.hovered() || open { PRESSED } else { skin().key };
     ui.painter().rect_filled(r, 4.0, fill);
     ui.painter().galley(r.center() - text.size() / 2.0, text, ink);
     hit

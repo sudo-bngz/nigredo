@@ -26,11 +26,9 @@ use crate::projector::Projector;
 use crate::rack::{Follows, Live, Rack, Tabs, Wish};
 use crate::sheet::{self, Sheet};
 use crate::surface::{Plates, Surface};
-use crate::toolbar::{Affect, PRESSED};
+use crate::theme::{self, PRESSED, skin};
+use crate::toolbar::Affect;
 use crate::{tablet, toolbar};
-
-/// What is around a sheet that has a format.
-const TABLE: Color32 = Color32::from_rgb(92, 92, 92);
 
 const HELP: &str = "\
 f v i b s    shapes, speed, ink, blots, shards
@@ -170,7 +168,7 @@ impl App {
         }
         tablet::watch();
         tablet::watch_quit(cc.egui_ctx.clone());
-        cc.egui_ctx.set_theme(egui::Theme::Light);
+        theme::begin(&cc.egui_ctx);
         let mut app = Self {
             drawing,
             settings: Settings::default(),
@@ -1656,7 +1654,7 @@ impl App {
         }
         self.hand(ui, open);
         if self.sheet.is_some() {
-            ui.painter().rect_filled(table, 0.0, TABLE);
+            ui.painter().rect_filled(table, 0.0, skin().desk);
             let shade = self.canvas.translate(vec2(0.0, 3.0)).expand(3.0);
             ui.painter().rect_filled(shade, 3.0, Color32::from_black_alpha(45));
         }

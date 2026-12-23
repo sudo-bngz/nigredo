@@ -16,6 +16,7 @@ mod sheet;
 mod speaker;
 mod surface;
 mod tablet;
+mod theme;
 mod toolbar;
 
 use std::path::PathBuf;
