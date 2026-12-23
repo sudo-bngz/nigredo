@@ -7,7 +7,7 @@ use svg2pdf::usvg;
 use super::{Error, Options};
 use crate::drawing::Drawing;
 use crate::geometry::{Step, pt};
-use crate::layer::{Blend, Placed};
+use crate::layer::{Blend, Group, Placed};
 use crate::mark::{Colour, Ink, Shape};
 use crate::render::View;
 
@@ -29,6 +29,7 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
     }
     let mut pen = Pen::default();
     let middle = pt(x + w / 2.0, y + h / 2.0);
+    let mut group: Option<&Group> = None;
     for (i, layer) in drawing.visible().enumerate() {
         // A moment of the film, where the layer may be elsewhere, or away.
         let pose = if drawing.plays { layer.pose(drawing.clock.now) } else { None };
@@ -43,7 +44,10 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
         };
         // On paper alone, paper ink is only a colour. Elsewhere it has to open
         // the layer, which takes masks.
-        let covers = i == 0 && layer.is_plain() && view.paper.is_some();
+        let covers = i == 0
+            && layer.is_plain()
+            && drawing.group_of(layer).is_none_or(Group::is_plain)
+            && view.paper.is_some();
         let mut body = String::new();
         for marks in layer.marks.chunk_by(|a, b| erases(a) == erases(b)) {
             let shapes = || marks.iter().flat_map(expand);
@@ -64,14 +68,20 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
             }
             body = format!("{opened}</mask>\n<g mask=\"url(#m{mask})\">\n{body}</g>\n");
         }
-        let name = layer.name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-        let mut look = String::new();
-        if opacity < 1.0 {
-            let _ = write!(look, " opacity=\"{opacity:.2}\"");
-        }
-        if layer.blend != Blend::Normal {
-            let mode = layer.blend.name().to_lowercase();
-            let _ = write!(look, " style=\"mix-blend-mode:{mode}\"");
+        let name = escaped(&layer.name);
+        let look = look_of(opacity, layer.blend);
+        let mine = drawing.group_of(layer);
+        if group.map(|g| g.id) != mine.map(|g| g.id) {
+            out.push_str(if group.is_some() { "</g>\n" } else { "" });
+            if let Some(g) = mine {
+                let look = look_of(g.opacity, g.blend);
+                let _ = writeln!(
+                    out,
+                    "<g inkscape:groupmode=\"layer\" inkscape:label=\"{}\"{look}>",
+                    escaped(&g.name)
+                );
+            }
+            group = mine;
         }
         let _ = write!(
             out,
@@ -80,8 +90,26 @@ pub fn svg(drawing: &Drawing, view: &View, o: &Options) -> String {
             i + 1
         );
     }
+    out.push_str(if group.is_some() { "</g>\n" } else { "" });
     out.push_str("</svg>\n");
     out
+}
+
+fn escaped(name: &str) -> String {
+    name.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+
+fn look_of(opacity: f32, blend: Blend) -> String {
+    let mut look = String::new();
+    if opacity < 1.0 {
+        // Writing to a String cannot fail.
+        let _ = write!(look, " opacity=\"{opacity:.2}\"");
+    }
+    if blend != Blend::Normal {
+        let mode = blend.name().to_lowercase();
+        let _ = write!(look, " style=\"mix-blend-mode:{mode}\"");
+    }
+    look
 }
 
 fn erases(p: &Placed) -> bool {

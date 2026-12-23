@@ -11,8 +11,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::drawing::{Clock, Drawing};
+use crate::effect::{Effect, number};
 use crate::geometry::{Bounds, Point, pt};
-use crate::layer::{Blend, Layer, Placed};
+use crate::layer::{Blend, Group, Layer, Placed};
 use crate::mark::{Colour, Mark, Sample, Settings};
 use crate::patch::Patch;
 use crate::timeline::{Clip, Lane};
@@ -93,6 +94,11 @@ struct File {
     #[serde(default)]
     active: usize,
     layers: Vec<FileLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Group>,
+    /// Those of the whole sheet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    effects: Vec<Effect>,
     /// The patches of the marks. Most marks share theirs with others.
     #[serde(default)]
     patches: Vec<Patch>,
@@ -138,6 +144,10 @@ struct FileLayer {
     clips: Option<Vec<Clip>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lanes: Vec<Lane>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -223,6 +233,8 @@ impl Project {
                 marks: l.marks.iter().map(|p| write_mark(p, &mut shelf)).collect(),
                 clips: l.clips.clone(),
                 lanes: l.lanes.clone(),
+                effects: l.effects.clone(),
+                group: l.group,
             })
             .collect();
         let hand = FileHand {
@@ -249,6 +261,8 @@ impl Project {
             paper: d.paper,
             active: d.active,
             layers,
+            groups: d.groups.clone(),
+            effects: d.effects.clone(),
             patches: shelf.0.iter().map(|p| (**p).clone()).collect(),
             place: [b.x0, b.y0, b.x1, b.y1],
             sheet: self.sheet.clone(),
@@ -286,6 +300,8 @@ impl Project {
                 marks: l.marks.into_iter().map(|m| read_mark(m, &patch)).collect(),
                 clips: l.clips,
                 lanes: l.lanes,
+                effects: repaired_effects(l.effects),
+                group: l.group,
             })
             .collect();
         layers.iter_mut().for_each(Layer::repair_time);
@@ -337,7 +353,15 @@ impl Project {
                 playing: h.playing,
             }
         });
-        let drawing = Drawing {
+        let mut seen = std::collections::HashSet::new();
+        let groups = file.groups.into_iter().filter(|g| seen.insert(g.id)).map(|g| Group {
+            opacity: within(g.opacity, 0.0, 1.0, 1.0),
+            effects: repaired_effects(g.effects),
+            ..g
+        });
+        let mut drawing = Drawing {
+            groups: groups.collect(),
+            effects: repaired_effects(file.effects),
             seed: file.seed,
             paper: file.paper,
             active: file.active.min(layers.len() - 1),
@@ -346,6 +370,7 @@ impl Project {
             excerpt: None,
             plays: false,
         };
+        drawing.tidy_groups();
         Ok(Self { drawing, place, sheet, cue, hand })
     }
 
@@ -445,6 +470,19 @@ fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) 
     };
     // Leaves room for the marks to come.
     Placed { id: m.id.min(usize::MAX / 2), maker: m.maker, mark: Arc::new(mark) }
+}
+
+fn repaired_effects(mut list: Vec<Effect>) -> Vec<Effect> {
+    list.iter_mut().for_each(Effect::repair);
+    // Lines know an effect by its number: two cannot share one.
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..list.len() {
+        if !seen.insert(list[i].id) {
+            list[i] = number(&list, list[i].clone());
+            seen.insert(list[i].id);
+        }
+    }
+    list
 }
 
 /// Bounds a value that comes from outside, or takes another when it is none.

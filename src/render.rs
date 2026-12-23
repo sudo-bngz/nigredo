@@ -177,3 +177,9 @@ fn ink(shape: &Shape, view: &View, share: f32) -> raster::Ink {
     let slope = Slope { start: alpha, end: alpha * rest.clamp(0.0, 1.0), at: [x, y, start] };
     raster::Ink::Fading { colour, erases, slope }
 }
+
+/// Nothing but transparency.
+pub fn blank([width, height]: [u32; 2]) -> Pixmap {
+    // It fails only for no size, or for one that no screen has.
+    Pixmap::new(width, height).unwrap_or_else(|| Pixmap::new(1, 1).expect("a pixel"))
+}

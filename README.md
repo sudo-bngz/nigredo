@@ -79,6 +79,8 @@ strip below shows the options of whatever is active.
 | `cmd`/`ctrl` `z` | undo, and with `shift` redo |
 | `cmd`/`ctrl` `l` | layers |
 | `cmd`/`ctrl` `shift` `n` | new layer |
+| `cmd`/`ctrl` `g` | group the chosen layers, and `shift` to ungroup |
+| `f2` | rename the layer or the group |
 | `cmd`/`ctrl` `t` | arrangement |
 | `tab` | hide the toolbar |
 | `h` | help |
@@ -108,12 +110,26 @@ folder of your system, and offered again after a crash.
 
 ### Layers
 
-![The layers panel beside a reel](docs/layers.png)
+![The layers panel, with a group and the effects of a layer](docs/layers.png)
 
 Each layer has an eye, a lock, an opacity and a blend mode. Drag them to change
-their order, double-click a name to change it. Drawing with the background color
+their order, double-click a name to change it. `cmd`/`ctrl` or `shift` click chooses several,
+and `cmd`/`ctrl` `g` groups them: a group hides, fades and moves as one. Drawing with the background color
 erases the layer you are on, and shows what is under it. In an SVG they are groups
 with their names.
+
+### Effects
+
+![The browser of filters and looks, on the drawing itself](docs/effects.png)
+
+A layer, a group and the whole sheet each have a list of effects: contrast, levels,
+hue, white balance, film grain, light leaks, halftone, risograph, video tape,
+blurs, glitches, pixel sorting, oil paint and many more. **Looks** are several of
+them that go well together. Hold the pointer over one to try it on the drawing.
+
+They change the picture and never the marks. Drag them to change their order, and
+right click a slider of a layer to change it over time, in the arrangement. SVG and
+PDF, which are outlines, leave them out.
 
 ### Arrange
 

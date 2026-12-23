@@ -119,12 +119,13 @@ impl Surface {
             let dry = layer.marks.len() - usize::from(active && pending && !layer.marks.is_empty());
             let marks = &layer.marks[..dry];
             wanted.push(marks);
-            if !layer.visible && !active {
+            let seen = drawing.shows(layer);
+            if !seen && !active {
                 continue;
             }
             let plate = plates.get(drawing, marks)?;
             if active {
-                look = layer.visible.then_some((layer.opacity, layer.blend));
+                look = seen.then_some((layer.opacity, layer.blend));
                 mine = Some(plate);
             } else if mine.is_none() {
                 lay(&mut under, &plate, layer.opacity, layer.blend, rows.clone());

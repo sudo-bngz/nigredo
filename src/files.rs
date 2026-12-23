@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nigredo::project::{EXTENSION, Project, Stand, replace};
 use nigredo::track::Track;
-use nigredo::{Colour, Layer};
+use nigredo::{Colour, Effect, Group, Layer};
 
 use crate::sheet::Sheet;
 use crate::surface::same;
@@ -22,6 +22,8 @@ const RECENT: usize = 8;
 #[derive(Clone)]
 pub struct Print {
     pub layers: Vec<Layer>,
+    pub groups: Vec<Group>,
+    pub effects: Vec<Effect>,
     pub patches: Vec<Stand>,
     pub seed: u64,
     pub paper: Colour,
@@ -35,12 +37,14 @@ impl PartialEq for Print {
     fn eq(&self, o: &Self) -> bool {
         let track = |p: &Self| p.track.as_ref().map(|(t, from)| (Arc::as_ptr(t), *from));
         let layer = |(a, b): (&Layer, &Layer)| {
-            let look = |l: &Layer| (l.visible, l.locked, l.opacity, l.blend);
-            let time = a.clips == b.clips && a.lanes == b.lanes;
+            let look = |l: &Layer| (l.visible, l.locked, l.opacity, l.blend, l.group);
+            let time = a.clips == b.clips && a.lanes == b.lanes && a.effects == b.effects;
             a.name == b.name && look(a) == look(b) && time && same(&a.marks, &b.marks)
         };
         (self.seed, self.paper, self.sheet, self.beat) == (o.seed, o.paper, o.sheet, o.beat)
             && self.patches == o.patches
+            && self.groups == o.groups
+            && self.effects == o.effects
             && track(self) == track(o)
             && self.layers.len() == o.layers.len()
             && self.layers.iter().zip(&o.layers).all(layer)

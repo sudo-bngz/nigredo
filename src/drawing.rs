@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use crate::chance::fresh_seed;
+use crate::effect::Effect;
 use crate::geometry::{Bounds, Point, pt};
-use crate::layer::{Layer, Placed};
+use crate::layer::{Group, Layer, Placed, acts};
 use crate::mark::{Colour, Mark, Shape};
 use crate::render::{self, View};
 use crate::track::Excerpt;
@@ -58,6 +59,9 @@ pub struct Drawing {
     pub paper: Colour,
     /// From the bottom to the top. There is always at least one.
     pub layers: Vec<Layer>,
+    pub groups: Vec<Group>,
+    /// What is done to the whole sheet, its paper included.
+    pub effects: Vec<Effect>,
     /// The layer being drawn on.
     pub active: usize,
     pub clock: Clock,
@@ -80,6 +84,8 @@ impl Drawing {
             seed,
             paper: [255; 3],
             layers: vec![Layer::new("Layer 1")],
+            groups: Vec::new(),
+            effects: Vec::new(),
             active: 0,
             clock: Clock::default(),
             excerpt: None,
@@ -115,7 +121,120 @@ impl Drawing {
 
     /// The layers that are seen.
     pub fn visible(&self) -> impl Iterator<Item = &Layer> {
-        self.layers.iter().filter(|l| l.visible)
+        self.layers.iter().filter(|l| self.shows(l))
+    }
+
+    /// Whether neither the layer nor its group is hidden.
+    pub fn shows(&self, layer: &Layer) -> bool {
+        layer.visible && self.group_of(layer).is_none_or(|g| g.visible)
+    }
+
+    pub fn group_of(&self, layer: &Layer) -> Option<&Group> {
+        self.group(layer.group?)
+    }
+
+    pub fn group(&self, id: u32) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    /// The places of the layers of a group, from the bottom.
+    pub fn members(&self, id: u32) -> Vec<usize> {
+        let all = self.layers.iter().enumerate();
+        all.filter(|(_, l)| l.group == Some(id)).map(|(i, _)| i).collect()
+    }
+
+    /// Whether some picture is changed once it is drawn, beyond laying layers.
+    pub fn has_effects(&self) -> bool {
+        acts(&self.effects)
+            || self
+                .visible()
+                .any(|l| acts(&l.effects) || self.group_of(l).is_some_and(|g| !g.is_plain()))
+    }
+
+    /// Puts the layers of each group beside each other, and forgets the groups
+    /// that have none. The highest layer of a group keeps its place.
+    pub fn tidy_groups(&mut self) {
+        let active = self.active;
+        let old = std::mem::take(&mut self.layers);
+        let mut out: Vec<(usize, Layer)> = Vec::with_capacity(old.len());
+        for (i, mut layer) in old.into_iter().enumerate().rev() {
+            if self.groups.iter().all(|g| Some(g.id) != layer.group) {
+                layer.group = None;
+            }
+            // From the top: a layer goes right under the last one of its group.
+            let last = layer.group.and_then(|g| out.iter().rposition(|(_, l)| l.group == Some(g)));
+            match last {
+                Some(k) => out.insert(k + 1, (i, layer)),
+                None => out.push((i, layer)),
+            }
+        }
+        out.reverse();
+        self.active = out.iter().position(|(i, _)| *i == active).unwrap_or(0);
+        self.layers = out.into_iter().map(|(_, l)| l).collect();
+        let layers = &self.layers;
+        self.groups.retain(|g| layers.iter().any(|l| l.group == Some(g.id)));
+    }
+
+    /// Puts these layers together, in their order, over the first `under` ones that
+    /// are not among them. `group` is the one they enter, if that changes.
+    pub fn carry(&mut self, which: &[usize], under: usize, group: Option<Option<u32>>) {
+        let under = (0..under.min(self.layers.len())).filter(|i| !which.contains(i)).count();
+        let active = self.active;
+        let all = std::mem::take(&mut self.layers).into_iter().enumerate();
+        let (taken, mut rest): (Vec<_>, Vec<_>) = all.partition(|(i, _)| which.contains(i));
+        rest.splice(under..under, taken);
+        for (i, layer) in &mut rest {
+            if let Some(group) = group.filter(|_| which.contains(i)) {
+                layer.group = group;
+            }
+        }
+        self.active = rest.iter().position(|(i, _)| *i == active).unwrap_or(0);
+        self.layers = rest.into_iter().map(|(_, l)| l).collect();
+        self.tidy_groups();
+    }
+
+    /// Gathers these layers in a new group, and returns its number.
+    pub fn gather(&mut self, which: &[usize]) -> u32 {
+        let id = self.groups.iter().map(|g| g.id + 1).max().unwrap_or(1);
+        let taken = |n: &u32| self.groups.iter().any(|g| g.name == format!("Group {n}"));
+        let n = (1..).find(|n| !taken(n)).unwrap_or(1);
+        self.groups.push(Group::new(id, format!("Group {n}")));
+        for i in which {
+            if let Some(layer) = self.layers.get_mut(*i) {
+                layer.group = Some(id);
+            }
+        }
+        self.tidy_groups();
+        id
+    }
+
+    /// The very same drawing, if only the moment is another. Marks are compared
+    /// by their address, which costs nothing.
+    pub fn is_same(&self, o: &Self) -> bool {
+        let layer = |(a, b): (&Layer, &Layer)| {
+            let look = |l: &Layer| (l.visible, l.locked, l.opacity, l.blend, l.group);
+            look(a) == look(b)
+                && a.clips == b.clips
+                && a.lanes == b.lanes
+                && a.effects == b.effects
+                && a.marks.len() == b.marks.len()
+                && a.marks
+                    .iter()
+                    .zip(&b.marks)
+                    .all(|(a, b)| a.id == b.id && Arc::ptr_eq(&a.mark, &b.mark))
+        };
+        let group = |(a, b): (&Group, &Group)| {
+            let look = |g: &Group| (g.id, g.visible, g.opacity, g.blend);
+            look(a) == look(b) && a.effects == b.effects
+        };
+        let music = |d: &Self| d.excerpt.as_ref().map(|e| (Arc::as_ptr(&e.track), e.from, e.every));
+        (self.seed, self.paper, self.active, self.plays) == (o.seed, o.paper, o.active, o.plays)
+            && self.effects == o.effects
+            && self.groups.len() == o.groups.len()
+            && self.groups.iter().zip(&o.groups).all(group)
+            && music(self) == music(o)
+            && self.layers.len() == o.layers.len()
+            && self.layers.iter().zip(&o.layers).all(layer)
     }
 
     /// The shapes of a mark as they are at this moment, in its layer.
@@ -163,8 +282,14 @@ impl Drawing {
 
     /// Whether anything changes as the clock runs.
     pub fn moves(&self) -> bool {
-        self.visible().any(|l| {
-            !l.marks.is_empty() && (l.is_timed() || l.marks.iter().any(|p| p.mark.moves()))
-        })
+        let lives = |list: &[Effect]| list.iter().any(Effect::lives);
+        lives(&self.effects)
+            || self.visible().any(|l| {
+                !l.marks.is_empty()
+                    && (l.is_timed()
+                        || lives(&l.effects)
+                        || self.group_of(l).is_some_and(|g| lives(&g.effects))
+                        || l.marks.iter().any(|p| p.mark.moves()))
+            })
     }
 }

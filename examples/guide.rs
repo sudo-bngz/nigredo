@@ -12,22 +12,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use nigredo::effect::{self, LOOKS, number as number_of};
 use nigredo::export::{Area, Format, Motion, Options};
 use nigredo::geometry::{Point, pt};
 use nigredo::patch::{Family, Group, Kind, PRESETS, Preset};
 use nigredo::track::{Excerpt, Track};
 use nigredo::{
-    Clip, Clock, Colour, Drawing, Ink, Lane, Layer, Mark, Mirror, Patch, Sample, Settings, Side,
-    Target, Tool, Transition, Way, export,
+    Clip, Clock, Colour, Drawing, Effect, Filter, Ink, Lane, Layer, Mark, Mirror, Patch, Sample,
+    Settings, Side, Target, Tool, Transition, Way, export,
 };
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-const PAGES: [(&str, &str); 10] = [
+const PAGES: [(&str, &str); 11] = [
     ("index", "Start"),
     ("examples", "Examples"),
     ("draw", "Draw"),
     ("layers", "Layers"),
+    ("effects", "Effects"),
     ("patch", "Patch"),
     ("motion", "Motion"),
     ("arrange", "Arrange"),
@@ -198,6 +200,43 @@ fn affect_settings(name: &str) -> Option<Settings> {
     })
 }
 
+/// What the filters are shown on: something with many colours.
+fn bouquet() -> Art {
+    let c = pt(240.0, 160.0);
+    let sway = |y: f32, bend: f32| {
+        gesture(1.5, move |t| pt(60.0 + t * 360.0, y + (t * bend).sin() * 55.0))
+    };
+    let made = |name: &str, ink, y, bend| patched((preset(name).make)(), ink, sway(y, bend), c);
+    let marks = vec![
+        made("Cathedral", [40, 60, 150], 150.0, 7.0),
+        made("Coral", [206, 78, 66], 190.0, 6.0),
+        made("Splatter", [230, 170, 40], 100.0, 5.0),
+    ];
+    art((480.0, 320.0), marks).seed(12).paper([250, 247, 240])
+}
+
+/// A filter on the sheet, or on the ink when it needs that.
+fn filtered(filter: Filter) -> Art {
+    let mut made = bouquet();
+    let d = &mut made.drawing;
+    let list = if filter.needs_layer() { &mut d.layers[0].effects } else { &mut d.effects };
+    list.push(Effect::new(filter));
+    made
+}
+
+/// A knob of a filter that follows a line.
+fn turned() -> Art {
+    let mut made = bouquet().film(6.0);
+    let layer = &mut made.drawing.layers[0];
+    let dots = number_of(&[], Effect::new(Filter::Halftone).with(&[3.0, 30.0, 80.0, 100.0]));
+    let target = Target::Effect { id: dots.id, filter: Filter::Halftone, knob: 0 };
+    layer.effects = vec![dots];
+    let at = |v: f32| target.knob().position(v);
+    let points = vec![(0.0, at(2.2)), (3.0, at(24.0)), (6.0, at(2.2))];
+    layer.lanes = vec![Lane { target, points }];
+    made
+}
+
 /// The three steps of the creature.
 fn creature(step: usize) -> Art {
     let c = pt(200.0, 200.0);
@@ -359,12 +398,22 @@ fn make(name: &str, groove: &Arc<Track>) -> Option<Art> {
         let samples = if settings.folds > 1 { bow(pt(170.0, 150.0), 60.0) } else { bow(c, 95.0) };
         return Some(art((300.0, 300.0), vec![by_hand(settings, samples, c)]));
     }
+    if let Some(look) = name.strip_prefix("look-") {
+        let look = LOOKS.iter().find(|l| slug(l.name) == look)?;
+        let mut made = bouquet();
+        made.drawing.effects = look.effects();
+        return Some(made);
+    }
+    if let Some(filter) = name.strip_prefix("filter-") {
+        return Filter::ALL.iter().find(|f| slug(f.spec().name) == filter).map(|f| filtered(*f));
+    }
     if let Some(way) = name.strip_prefix("way-") {
         return Way::ALL.into_iter().find(|w| slug(w.name()) == way).map(transition);
     }
     Some(match name {
         "arranged" => arranged(),
         "hero" => hero(groove),
+        "effect-line" => turned(),
         "creature-1" => creature(1),
         "creature-2" => creature(2),
         "creature-3" => creature(3),
@@ -532,6 +581,30 @@ impl Guide {
                 "create" => Ok(modules(Group::Create)),
                 _ => Err(format!("no group called {name}").into()),
             },
+            "filters" => Ok(Filter::ALL.len().to_string()),
+            "looks" => {
+                let mut html = String::from("<div class=\"grid\">");
+                for look in LOOKS {
+                    let caption = format!("<b>{}</b><br>{}", look.name, look.about);
+                    html += &self.art(&format!("look-{}", slug(look.name)), &caption)?;
+                }
+                Ok(html + "</div>")
+            }
+            "effects" => {
+                let mut html = String::new();
+                for family in effect::Family::ALL {
+                    let id = slug(family.name());
+                    let _ =
+                        write!(html, "<h2 id=\"{id}\">{}</h2><div class=\"grid\">", family.name());
+                    for f in Filter::ALL.iter().filter(|f| f.spec().family == family) {
+                        let spec = f.spec();
+                        let caption = format!("<b>{}</b><br>{}", spec.name, spec.about);
+                        html += &self.art(&format!("filter-{}", slug(spec.name)), &caption)?;
+                    }
+                    html += "</div>";
+                }
+                Ok(html)
+            }
             "count" => Ok(PRESETS.len().to_string()),
             "gallery" => {
                 let mut html = String::new();

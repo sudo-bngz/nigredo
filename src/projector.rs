@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions, Vec2};
-use nigredo::film::Stage;
+use nigredo::film::{Plates, Stage};
 use nigredo::geometry::{Bounds, pt};
 use nigredo::render::View;
 use nigredo::{Clock, Drawing, Mark};
@@ -64,7 +64,9 @@ impl Projector {
         // Ends when the projector is dropped, which closes the channel.
         std::thread::spawn(move || {
             let mut stage: Option<(Arc<Drawing>, [u32; 2], View, Stage)> = None;
+            let mut plates = Plates::default();
             while let Ok(shot) = todo.recv() {
+                let start = Instant::now();
                 let ready = stage.as_mut().is_some_and(|(d, size, view, stage)| {
                     let same = Arc::ptr_eq(d, &shot.drawing) || stage.retime(&shot.drawing);
                     if same {
@@ -74,11 +76,17 @@ impl Projector {
                 });
                 if !ready {
                     let [w, h] = shot.size;
-                    stage = Stage::new(shot.drawing.clone(), shot.view, w, h, true)
-                        .map(|s| (shot.drawing.clone(), shot.size, shot.view, s));
+                    let copy = shot.drawing.clone();
+                    let new = if copy.plays {
+                        Stage::new(copy, shot.view, w, h, true)
+                    } else {
+                        Stage::resting(copy, shot.view, w, h, &mut plates)
+                    };
+                    stage = new.map(|s| (shot.drawing.clone(), shot.size, shot.view, s));
                 }
                 let Some((_, _, _, stage)) = &stage else { break };
-                let start = Instant::now();
+                // At rest, all that is done counts: it is done again for each change.
+                let start = if shot.drawing.plays { Instant::now() } else { start };
                 let frame = stage.frame(shot.clock, shot.wet.as_ref());
                 let size = shot.size.map(|v| v as usize);
                 let image = ColorImage::from_rgba_premultiplied(size, frame.data());
@@ -90,6 +98,11 @@ impl Projector {
             }
         });
         Self { shots, prints, busy: false, texture: None, quality: 1.0, shown: None }
+    }
+
+    /// Whether it has something to show.
+    pub fn has_shown(&self) -> bool {
+        self.texture.is_some()
     }
 
     /// Asks for this moment, unless a frame is still being drawn. A film at rest
