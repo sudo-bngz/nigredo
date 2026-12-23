@@ -85,7 +85,7 @@ fn every_filter_gives_a_sound_picture_whatever_its_knobs() {
             for (whole, from) in [(true, &sheet), (false, &layer)] {
                 let mut p = from.clone();
                 apply(&mut p, std::slice::from_ref(&e), &lens(&d, 1.0, whole));
-                for q in p.data().chunks_exact(4) {
+                for q in p.data().as_chunks::<4>().0 {
                     assert!(q[..3].iter().all(|v| *v <= q[3]), "{f:?} {at:?}");
                     assert!(!whole || q[3] == 255, "{f:?} opens the sheet at {at:?}");
                 }
