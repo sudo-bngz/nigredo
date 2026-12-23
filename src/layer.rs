@@ -73,6 +73,8 @@ pub struct Placed {
 
 #[derive(Clone, Debug)]
 pub struct Layer {
+    /// Tells it from the others wherever it goes, or 0 before it has one.
+    pub id: u32,
     pub name: String,
     pub visible: bool,
     /// Keeps the hand away.
@@ -142,6 +144,7 @@ impl Layer {
             marks: Vec::new(),
             clips: None,
             lanes: Vec::new(),
+            id: 0,
             effects: Vec::new(),
             group: None,
         }

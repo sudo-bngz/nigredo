@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nigredo::live::Scene;
 use nigredo::project::{EXTENSION, Project, Stand, Version, replace};
 use nigredo::track::Track;
 use nigredo::{Colour, Drawing, Effect, Group, Layer};
@@ -26,6 +27,7 @@ pub struct Print {
     pub versions: Vec<Version>,
     pub layers: Vec<Layer>,
     pub groups: Vec<Group>,
+    pub scenes: Vec<Scene>,
     pub effects: Vec<Effect>,
     pub patches: Vec<Stand>,
     pub seed: u64,
@@ -48,6 +50,7 @@ impl PartialEq for Print {
             && self.versions == o.versions
             && self.patches == o.patches
             && self.groups == o.groups
+            && self.scenes == o.scenes
             && self.effects == o.effects
             && track(self) == track(o)
             && self.layers.len() == o.layers.len()

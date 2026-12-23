@@ -22,6 +22,7 @@ use crate::ear::Ear;
 use crate::effects::Subject;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
 use crate::files::{Files, Print};
+use crate::gpu::Gpu;
 use crate::history::{Done, History, Moment};
 use crate::icons::{self, Icon};
 use crate::layers::{self, Panel};
@@ -29,6 +30,7 @@ use crate::music::{Music, OUTLINE};
 use crate::projector::Projector;
 use crate::rack::{self, Follows, Live, Rack, Tabs, Wish};
 use crate::sheet::{self, Sheet};
+use crate::stage;
 use crate::surface::{Plates, Surface};
 use crate::theme::{self, PRESSED, skin};
 use crate::toolbar::Affect;
@@ -49,7 +51,7 @@ space        patch: modules and cables
 enter        play and pause
 r            reroll: same gestures, new chance
 e            export: pictures, films, outlines
-cmd/ctrl n   clear: new sheet
+cmd/ctrl n   clear: new sheet, and shift for a new layer
 cmd/ctrl s   save, and shift for another name
 cmd/ctrl o   open
 z            guides: center, thirds, zones that Instagram covers
@@ -60,7 +62,7 @@ cmd/ctrl z   undo, and shift to redo (cables in the rack)
 cmd/ctrl k   keep this version, and shift h for the history
 alt click    pick a mark and its patch
 cmd/ctrl 1   first patch, 2 for the second...
-cmd/ctrl l   layers and effects, and shift n for a new layer
+cmd/ctrl l   layers and effects, and shift to play live
 cmd/ctrl g   group the chosen layers, and shift to ungroup
 f2           rename the layer or the group
 cmd/ctrl t   arrangement: space plays, cmd d copies, cmd e splits";
@@ -103,10 +105,14 @@ pub struct App {
     /// Hides a mark until it is finished.
     pub blind: bool,
     /// The mark under the hand.
-    wet: Option<Mark>,
-    surface: Option<Surface>,
+    pub wet: Option<Mark>,
+    pub surface: Option<Surface>,
     plates: Plates,
     pub panel: Panel,
+    /// What is played in front of people.
+    pub live: Option<stage::Live>,
+    /// Made the first time it is of use.
+    pub gpu: Option<Gpu>,
     pub history: History,
     pub files: Files,
     /// What the person has to answer first.
@@ -206,6 +212,8 @@ impl App {
             surface: None,
             plates: Plates::default(),
             panel: Panel::default(),
+            live: None,
+            gpu: None,
             history: History::default(),
             ctx: cc.egui_ctx.clone(),
             question: files.lost().map(Question::Lost),
@@ -263,6 +271,7 @@ impl App {
             versions: self.files.versions().iter().filter(|v| v.kept).cloned().collect(),
             layers: d.layers.clone(),
             groups: d.groups.clone(),
+            scenes: d.scenes.clone(),
             effects: d.effects.clone(),
             // One that nobody touched comes and goes with the toolbar.
             patches: self.bench.stands()[..]
@@ -444,6 +453,9 @@ impl App {
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
             self.go_to(ui.ctx(), Next::Ask);
         }
+        if ui.input_mut(|i| i.consume_key(both, Key::L)) {
+            self.toggle_live();
+        }
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
             let shown = self.panel.open && !self.panel.history;
             (self.panel.open, self.panel.history) = (!shown, false);
@@ -466,6 +478,9 @@ impl App {
         }
         if let Some(i) = number(ui) {
             self.choose_patch(i);
+        }
+        if self.live.is_some() && !self.rack_open {
+            stage::keys(self, ui);
         }
         // Letters and arrows only: digits and brackets move between layouts.
         let hit = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -569,6 +584,9 @@ impl App {
     }
 
     pub fn toggle_film(&mut self, ui: &Ui) {
+        if self.live.is_some() {
+            self.toggle_live();
+        }
         if let Some(film) = &mut self.film {
             film.runs = !film.runs;
             return;
@@ -1657,6 +1675,8 @@ impl App {
     fn floor(&self, table: Rect) -> f32 {
         if self.rack_open {
             self.rack.area(table).top()
+        } else if let Some(live) = &self.live {
+            live.area(table).top()
         } else if self.arrange.open {
             self.arrange.area(table).top()
         } else {
@@ -1667,7 +1687,7 @@ impl App {
     /// Puts the sheet in the window. One that has a format is seen whole, beside
     /// the toolbar and the rack; the other one lies under them.
     fn lay(&mut self, ui: &Ui, table: Rect) {
-        if self.sheet.is_none() {
+        if self.sheet.is_none() && self.live.is_none() {
             self.canvas = table;
             if std::mem::take(&mut self.adrift) {
                 let centre = sheet::centre(self.place);
@@ -1764,6 +1784,7 @@ impl App {
             && (self.trial.is_some() || self.drawing.has_effects());
         let turning = self.tuner.is_some() && ui.input(|i| i.pointer.any_down());
         if self.film.is_none()
+            && self.live.is_none()
             && self.wet.is_none()
             && !turning
             && !lensed
@@ -1772,7 +1793,7 @@ impl App {
             self.redraw(ui, pixels, view);
         }
         self.hand(ui, open);
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.live.is_some() {
             ui.painter().rect_filled(table, 0.0, skin().desk);
             let shade = self.canvas.translate(vec2(0.0, 3.0)).expand(3.0);
             ui.painter().rect_filled(shade, 3.0, Color32::from_black_alpha(45));
@@ -1784,7 +1805,10 @@ impl App {
             let place = Rect::from_min_size(self.canvas.min, size);
             ui.painter().image(surface.texture().id(), place, whole, Color32::WHITE);
         }
-        if self.film.is_none() {
+        if self.live.is_some() {
+            self.show_live(ui, self.canvas);
+            (self.lens, self.tuner, self.surface) = (None, None, None);
+        } else if self.film.is_none() {
             if !self.show_lens(ui) {
                 self.show_tuned(ui);
             }
@@ -1813,6 +1837,9 @@ impl App {
         }
         if self.arranges() {
             arrange::show(self, ui, table);
+        }
+        if self.live.is_some() && !self.rack_open {
+            stage::show(self, ui, table);
         }
         if self.panel.open {
             layers::show(self, ui, self.free(table));
@@ -1959,7 +1986,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let quits = ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q));
         if quits || tablet::wants_to_quit() {
             ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -1982,6 +2009,9 @@ impl eframe::App for App {
                 ui.ctx().request_repaint_after(wait);
             }
         }
+        self.drawing.number_layers();
+        self.perform(ui, frame);
+        self.show_output(ui.ctx());
         if !self.show_export(ui) {
             self.keys(ui);
             self.receive(ui);

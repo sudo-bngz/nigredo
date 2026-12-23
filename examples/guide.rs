@@ -24,7 +24,7 @@ use nigredo::{
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-const PAGES: [(&str, &str); 11] = [
+const PAGES: [(&str, &str); 12] = [
     ("index", "Start"),
     ("examples", "Examples"),
     ("draw", "Draw"),
@@ -33,6 +33,7 @@ const PAGES: [(&str, &str); 11] = [
     ("patch", "Patch"),
     ("motion", "Motion"),
     ("arrange", "Arrange"),
+    ("live", "Live"),
     ("music", "Music"),
     ("export", "Export"),
     ("presets", "Presets"),

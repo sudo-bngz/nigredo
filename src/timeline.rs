@@ -290,6 +290,28 @@ impl Pose {
         Self { opacity, shift: (0.0, 0.0), size: 1.0, turn: 0.0, drawn: 1.0, mask: None }
     }
 
+    /// Brings it to some share of a transition, 1 being the whole layer.
+    pub fn cross(&mut self, by: &Transition, share: f32, leaves: bool) {
+        let share = share.clamp(0.0, 1.0);
+        let eased = share * share * (3.0 - 2.0 * share);
+        match by.way {
+            Way::Cut => {}
+            Way::Fade => self.opacity *= share,
+            Way::Slide => {
+                // It comes from where it does not go to, and goes on that way.
+                let (dx, dy) = by.side.vector();
+                let away = if leaves { 1.0 - eased } else { eased - 1.0 };
+                self.shift.0 += dx * away;
+                self.shift.1 += dy * away;
+            }
+            Way::Zoom => self.size *= eased.max(0.001),
+            Way::Draw => self.drawn = share,
+            Way::Wipe | Way::Iris | Way::Dissolve => {
+                self.mask = Some(Mask { way: by.way, side: by.side, share, leaves });
+            }
+        }
+    }
+
     /// Where its shapes go, on a sheet that has this middle and this size.
     pub fn placement(&self, middle: Point, (w, h): (f32, f32)) -> Option<Placement> {
         let rests = self.shift == (0.0, 0.0) && self.size == 1.0 && self.turn == 0.0;
@@ -449,23 +471,7 @@ impl Layer {
         } else {
             return Some(pose);
         };
-        let eased = share * share * (3.0 - 2.0 * share);
-        match by.way {
-            Way::Cut => {}
-            Way::Fade => pose.opacity *= share,
-            Way::Slide => {
-                // It comes from where it does not go to, and goes on that way.
-                let (dx, dy) = by.side.vector();
-                let away = if leaves { 1.0 - eased } else { eased - 1.0 };
-                pose.shift.0 += dx * away;
-                pose.shift.1 += dy * away;
-            }
-            Way::Zoom => pose.size *= eased.max(0.001),
-            Way::Draw => pose.drawn = share,
-            Way::Wipe | Way::Iris | Way::Dissolve => {
-                pose.mask = Some(Mask { way: by.way, side: by.side, share, leaves });
-            }
-        }
+        pose.cross(&by, share, leaves);
         Some(pose)
     }
 

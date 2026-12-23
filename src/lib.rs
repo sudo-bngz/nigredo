@@ -13,6 +13,7 @@ pub mod export;
 pub mod film;
 pub mod geometry;
 pub mod layer;
+pub mod live;
 pub mod mark;
 pub mod patch;
 pub mod pen;

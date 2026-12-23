@@ -84,6 +84,7 @@ strip below shows the options of whatever is active.
 | `cmd`/`ctrl` `g` | group the chosen layers, and `shift` to ungroup |
 | `f2` | rename the layer or the group |
 | `cmd`/`ctrl` `t` | arrangement |
+| `cmd`/`ctrl` `shift` `l` | live |
 | `tab` | hide the toolbar |
 | `h` | help |
 
@@ -99,6 +100,18 @@ your own. What is on the sheet is what is exported.
 
 Affects add up. Displace and Glitch belong to the drawing, not to the mark:
 everything is bent and cut in the same places.
+
+### Live
+
+![The live view: pads that play, two scenes, and the sheet as people see it](docs/live.png)
+
+**Live** plays a drawing in front of people. Each layer or group is a pad, which a
+click or its letter starts and stops on the beat, with a transition. A **scene** is a
+set of pads under one digit. The space bar taps the tempo, `b` goes to black, and
+**Output** opens the window for the projector. You can draw meanwhile.
+
+Loops are drawn beforehand, in the background, and the graphics card lays them on
+one another. A pad can start before its loop is ready: it is only less fluid.
 
 ### Files
 

@@ -72,6 +72,8 @@ pub enum Named {
     Group(u32),
     /// A version of the history.
     Version(usize),
+    /// A scene of the live view.
+    Scene(usize),
 }
 
 /// A name being typed.
@@ -419,6 +421,7 @@ pub fn name_field(app: &mut App, ui: &mut Ui, what: Named, away: bool, r: Rect) 
             Named::Layer(i) => d.layers.get(i).map(|l| &l.name),
             Named::Group(id) => d.group(id).map(|g| &g.name),
             Named::Version(k) => app.files.versions().get(k).map(|v| &v.name),
+            Named::Scene(i) => d.scenes.get(i).map(|s| &s.name),
         };
         if let Named::Version(k) = what {
             if !name.is_empty() {
@@ -431,6 +434,7 @@ pub fn name_field(app: &mut App, ui: &mut Ui, what: Named, away: bool, r: Rect) 
             let d = &mut app.drawing;
             match what {
                 Named::Version(_) => {}
+                Named::Scene(i) => d.scenes[i].name = name,
                 Named::Layer(i) => d.layers[i].name = name,
                 Named::Group(id) => {
                     d.groups
