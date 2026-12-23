@@ -116,10 +116,10 @@ with their names.
 
 ![The arrangement: layers as tracks, with clips and automation](docs/arrange.png)
 
-`cmd`/`ctrl` `t` puts the layers in time, as Ableton does with tracks. Drag clips and
-their edges, drag their corners inwards for a transition: fade, wipe, iris, dissolve,
+`cmd`/`ctrl` `t` puts the layers in time, as strips of paper. Drag them and their
+edges, drag their golden beads inwards for a transition: fade, wipe, iris, dissolve,
 slide, zoom, or draw. **Cross into the next clip** overlaps two layers. With
-**Automation** on, choose a knob of the layer or of its patch, and bend the red line.
+**Automation** on, choose a knob of the layer or of its patch, and bend its cable.
 
 `space` plays, `cmd`/`ctrl` `e` splits a clip, `cmd`/`ctrl` `d` copies it, `backspace`
 removes it. Exported films follow the arrangement.

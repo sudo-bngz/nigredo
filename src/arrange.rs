@@ -1,55 +1,52 @@
-//! The arrangement: the layers as tracks, their clips in time, and the lines that
-//! knobs follow. It works as Ableton's does, for the hands that know it.
+//! The arrangement: the layers in time, and the lines that their knobs follow.
+//!
+//! It lies on the same dark table as the rack. A clip is a strip of the paper with
+//! the drawing on it, whose ends are cut the way the layer comes and goes. A line
+//! is a cable, held by jacks.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::{
-    Align, Align2, Color32, CornerRadius, CursorIcon, DragValue, FontId, Id, Key, Layout,
-    Modifiers, Painter, Popup, Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind,
-    Ui, UiBuilder, pos2, vec2,
+    Align, Align2, Color32, CursorIcon, DragValue, FontId, Id, Key, Layout, Mesh, Modifiers,
+    Painter, Popup, Pos2, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui,
+    UiBuilder, pos2, vec2,
 };
+use nigredo::chance::hash;
 use nigredo::patch::Kind;
 use nigredo::timeline::SHORTEST;
 use nigredo::track::Track;
 use nigredo::{Clip, Lane, Target, Transition, Way};
 
 use crate::app::App;
-use crate::icons;
+use crate::icons::{self, Icon};
 use crate::layers;
 use crate::rack;
-use crate::toolbar::{COMMAND, item, label, menu_frame};
+use crate::toolbar::{COMMAND, PRESSED, item, label, menu_frame};
 
 const HEAD: f32 = 32.0;
 const NUMBERS: f32 = 18.0;
 const SCRUB: f32 = 15.0;
-/// The width of the headers of the tracks, on the right.
-const SIDE: f32 = 232.0;
+/// The width of the headers, on the left.
+const SIDE: f32 = 206.0;
+/// The top of a clip, where its name is.
 const TITLE: f32 = 17.0;
 const OPEN: f32 = 84.0;
-const FOLDED: f32 = 22.0;
-const SOUND: f32 = 40.0;
+const FOLDED: f32 = 24.0;
+const SOUND: f32 = 38.0;
 
-const BACK: Color32 = Color32::from_rgb(72, 72, 72);
-const GROUND: Color32 = Color32::from_rgb(146, 146, 146);
-const CHOSEN: Color32 = Color32::from_rgb(166, 166, 166);
-const FIELD: Color32 = Color32::from_rgb(218, 218, 218);
-const INK: Color32 = Color32::from_rgb(20, 20, 20);
-const PALE: Color32 = Color32::from_rgb(205, 205, 205);
-const ON: Color32 = Color32::from_rgb(248, 178, 60);
-const BLUE: Color32 = Color32::from_rgb(126, 218, 246);
-const RED: Color32 = Color32::from_rgb(208, 52, 40);
-
-const TINTS: [Color32; 8] = [
-    Color32::from_rgb(142, 252, 226),
-    Color32::from_rgb(150, 192, 252),
-    Color32::from_rgb(250, 186, 120),
-    Color32::from_rgb(240, 160, 196),
-    Color32::from_rgb(198, 222, 104),
-    Color32::from_rgb(188, 168, 250),
-    Color32::from_rgb(246, 224, 116),
-    Color32::from_rgb(120, 208, 236),
-];
+const BACK: Color32 = Color32::from_rgb(44, 44, 47);
+const HEADER: Color32 = Color32::from_rgb(58, 58, 62);
+const TABLE: Color32 = Color32::from_rgb(52, 52, 56);
+const CHOSEN: Color32 = Color32::from_rgb(63, 63, 68);
+const FIELD: Color32 = Color32::from_rgb(78, 78, 83);
+const DARK: Color32 = Color32::from_rgb(30, 34, 36);
+const PALE: Color32 = Color32::from_rgb(200, 200, 203);
+const DIM: Color32 = Color32::from_rgb(140, 140, 145);
+/// What is chosen, and the moment that is seen: the colour of the hand in the rack.
+const GOLD: Color32 = Color32::from_rgb(222, 170, 48);
+/// The colour of a cable that carries a control.
+const CABLE: Color32 = Color32::from_rgb(62, 142, 204);
 
 pub struct Arrange {
     pub open: bool,
@@ -198,7 +195,7 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
     }
 
     let (head, rest) = area.split_top_bottom_at_y(area.top() + HEAD);
-    let time = rest.with_max_x(rest.right() - SIDE);
+    let time = rest.with_min_x(rest.left() + SIDE);
     let zoom = *app.arrange.zoom.get_or_insert(time.width() * 0.94 / app.length);
     let mut scale = Scale { x: time.left(), zoom, left: app.arrange.left, bar: app.music.bar() };
     follow(app, &mut scale, time);
@@ -216,10 +213,9 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
             track(app, ui, i, &scale);
         }
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-        let add =
-            Rect::from_min_size(pos2(r.right() - SIDE + 8.0, r.top() + 6.0), vec2(92.0, 19.0));
+        let add = Rect::from_min_size(r.min + vec2(10.0, 6.0), vec2(88.0, 20.0));
         let hint = format!("A track above the chosen one ({COMMAND} Shift N)");
-        if button(ui, add, "+ New layer", false).on_hover_text(hint).clicked() {
+        if button(ui, add, "+ New layer").on_hover_text(hint).clicked() {
             app.remember();
             app.settle();
             app.add_layer();
@@ -233,12 +229,13 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
     let now = app.drawing.clock.now;
     let x = scale.x(now);
     if time.x_range().contains(x) {
-        let line = Stroke::new(1.0, INK);
         let p = ui.painter();
-        p.vline(x, ruler.top() + NUMBERS..=area.bottom(), line);
-        let top = pos2(x, ruler.top() + NUMBERS);
-        let tip = [vec2(-5.0, 0.0), vec2(5.0, 0.0), vec2(0.0, 7.0)].map(|v| top + v);
-        p.add(Shape::convex_polygon(tip.to_vec(), BLUE, Stroke::new(1.0, INK)));
+        p.vline(x, ruler.top() + NUMBERS..=area.bottom(), Stroke::new(1.5, GOLD));
+        // A drop of ink that runs along the ruler.
+        let c = pos2(x, ruler.top() + NUMBERS + 4.0);
+        let tip = [vec2(-4.4, 1.6), vec2(4.4, 1.6), vec2(0.0, 9.5)].map(|v| c + v);
+        p.add(Shape::convex_polygon(tip.to_vec(), GOLD, Stroke::NONE));
+        p.circle_filled(c, 4.7, GOLD);
     }
     if !ui.input(|i| i.pointer.any_down()) {
         app.arrange.hold = None;
@@ -290,11 +287,17 @@ fn settle(app: &App, scale: &mut Scale, time: Rect) {
 }
 
 fn show_head(app: &mut App, ui: &mut Ui, area: Rect, scale: &Scale) {
-    ui.painter().rect_filled(area, 0.0, Color32::from_rgb(58, 58, 58));
+    ui.painter().rect_filled(area, 0.0, HEADER);
     let place =
         |r: Rect, layout| UiBuilder::new().max_rect(r.shrink2(vec2(10.0, 0.0))).layout(layout);
     let mut row = ui.new_child(place(area, Layout::left_to_right(Align::Center)).id_salt("a head"));
     row.spacing_mut().item_spacing.x = 5.0;
+    let look = &mut row.visuals_mut().widgets;
+    for w in [&mut look.inactive, &mut look.hovered, &mut look.active] {
+        (w.bg_fill, w.weak_bg_fill) = (DARK, DARK);
+        w.fg_stroke.color = PALE;
+        w.bg_stroke = Stroke::new(1.0, FIELD);
+    }
     let ui = &mut row;
     let lines = app.arrange.lines;
     if push(ui, "Automation", lines).on_hover_text("Lines that turn the knobs").clicked() {
@@ -303,9 +306,9 @@ fn show_head(app: &mut App, ui: &mut Ui, area: Rect, scale: &Scale) {
     ui.add_space(6.0);
     let Some((layer, clip)) = app.arrange.clip else {
         let hint = if lines {
-            "Choose a knob on the right, then click on the red line to bend it"
+            "Choose a knob on the left, then click on the track to bend its line"
         } else {
-            "Double click on a track adds a clip. Drag its edges, its corners make transitions"
+            "Double click on a track adds a clip. Drag its edges to trim it, its beads for a transition"
         };
         words(ui, hint);
         close(app, ui);
@@ -398,7 +401,7 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
     let scrub = Rect::from_x_y_ranges(time.x_range(), numbers.bottom()..=area.bottom());
     let hit = ui.interact(numbers, Id::unique("arrange ruler"), Sense::click_and_drag());
     if hit.dragged() {
-        // As in Ableton: up and down zooms, sideways scrolls.
+        // Up and down zooms, sideways scrolls.
         let by = hit.drag_delta();
         let x = hit.interact_pointer_pos().map_or(time.center().x, |p| p.x);
         scale.left -= by.x / scale.zoom;
@@ -412,21 +415,29 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
         ui.ctx().set_cursor_icon(CursorIcon::ZoomIn);
     }
     hit.on_hover_text("Drag down to zoom, sideways to scroll. Double click shows it all.");
-    ui.painter().rect_filled(scrub, 0.0, Color32::from_rgb(120, 120, 120));
-    let p = ui.painter().with_clip_rect(area.with_max_x(time.right()));
+    ui.painter().hline(area.x_range(), area.bottom(), Stroke::new(1.0, HEADER));
+    let p = ui.painter().with_clip_rect(area.with_min_x(time.left()));
     let step = scale.step(44.0);
-    let mut n = (scale.left / (step * scale.bar)).floor().max(0.0);
+    let fine = scale.step(13.0);
+    let mut n = (scale.left / (fine * scale.bar)).floor().max(0.0);
     loop {
-        let bars = n * step;
+        let bars = n * fine;
         let x = scale.x(bars * scale.bar);
         if x > time.right() {
             break;
         }
-        // Bars count from 1, and the beats after a point.
-        let (whole, beat) = (bars.floor() + 1.0, (bars.fract() * 4.0).floor() + 1.0);
-        let name = if step >= 1.0 { format!("{whole}") } else { format!("{whole}.{beat}") };
-        p.vline(x, numbers.top() + 7.0..=numbers.bottom(), Stroke::new(1.0, PALE));
-        p.text(pos2(x + 3.0, numbers.center().y), Align2::LEFT_CENTER, name, font(10.5), PALE);
+        // Dots for the grid, larger on the bars that have a number.
+        let named = (bars / step).fract().abs() < 1e-3;
+        let whole = bars.fract() == 0.0;
+        p.circle_filled(pos2(x, scrub.center().y), if named { 1.8 } else { 1.0 }, DIM);
+        if named {
+            let beat = (bars.fract() * 4.0).floor() + 1.0;
+            let name = if whole { format!("{}", bars + 1.0) } else { format!("\u{b7}{beat}") };
+            let ink = if whole { PALE } else { DIM };
+            // The first one is not cut by the edge.
+            let x = x.max(time.left() + 5.0);
+            p.text(pos2(x, numbers.center().y + 2.0), Align2::CENTER_CENTER, name, font(10.5), ink);
+        }
         n += 1.0;
     }
 
@@ -444,8 +455,9 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
         let grip =
             ui.interact(flag.expand2(vec2(3.0, 0.0)), Id::unique("arrange end"), Sense::drag());
         let lit = grip.hovered() || grip.dragged();
-        p.rect_filled(flag, 2.0, if lit { Color32::WHITE } else { FIELD });
-        p.text(flag.center(), Align2::CENTER_CENTER, "End", font(10.0), INK);
+        p.rect_filled(flag, 3.0, if lit { GOLD } else { FIELD });
+        let ink = if lit { DARK } else { PALE };
+        p.text(flag.center(), Align2::CENTER_CENTER, "end", font(10.5), ink);
         if lit {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
@@ -463,14 +475,18 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
         }
         grip.on_hover_text(format!("The end of the film: {:.1} s", app.length));
     }
-    // Beside it, the time in seconds.
-    let side = area.with_min_x(time.right());
+    // Beside it, the time.
+    let side = area.with_max_x(time.left());
+    ui.painter().rect_filled(side, 0.0, BACK);
     let now = app.drawing.clock.now;
     let bars = now / scale.bar;
     let beat = (bars.fract() * 4.0).floor() + 1.0;
-    let text = format!("{}.{beat}   {now:.1} s of {:.1}", bars.floor() + 1.0, app.length);
-    let at = pos2(side.left() + 10.0, side.center().y);
-    ui.painter().text(at, Align2::LEFT_CENTER, text, font(11.0), PALE);
+    let p = ui.painter();
+    let at = pos2(side.left() + 12.0, side.center().y);
+    let bar = format!("{}\u{b7}{beat}", bars.floor() + 1.0);
+    let bar = p.text(at, Align2::LEFT_CENTER, bar, font(17.0), GOLD);
+    let seconds = format!("{now:.1} s of {:.1}", app.length);
+    p.text(pos2(bar.right() + 10.0, at.y + 1.0), Align2::LEFT_CENTER, seconds, font(11.0), DIM);
 }
 
 fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
@@ -479,12 +495,12 @@ fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
     let width = ui.available_width();
     let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let row = row.with_max_y(row.bottom() - 1.0);
-    let (lane, side) = row.split_left_right_at_x(row.right() - SIDE);
+    let (side, lane) = row.split_left_right_at_x(row.left() + SIDE);
     let active = i == app.drawing.active;
-    let tint = TINTS[i % TINTS.len()];
     let visible = app.drawing.layers[i].visible;
     let p = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
-    p.rect_filled(lane, 0.0, if active { CHOSEN } else { GROUND });
+    let table = if active { CHOSEN } else { TABLE };
+    p.rect_filled(lane, 0.0, table);
     grid(&p, lane, scale);
 
     let hit = ui.interact(lane, Id::unique("lane").with(i), Sense::click_and_drag());
@@ -502,15 +518,14 @@ fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
     {
         add_clip(app, i, scale, scale.second(at.x));
     }
-    let picture = if folded || lines { None } else { layers::thumb(app, ui.ctx(), i) };
+    let picture = if folded { None } else { layers::thumb(app, ui.ctx(), i) };
     for (c, clip) in app.drawing.layers[i].spans(app.length).into_iter().enumerate() {
         let r = Rect::from_x_y_ranges(scale.x(clip.from)..=scale.x(clip.to), lane.y_range());
         if r.right() < lane.left() || r.left() > lane.right() {
             continue;
         }
         let chosen = app.arrange.clip == Some((i, c));
-        let tint = if visible { tint } else { Color32::from_gray(170) };
-        show_clip(app, ui, &p, (i, c), &clip, r, (tint, chosen, lines, picture));
+        show_clip(app, &p, i, &clip, r, &Look { table, visible, chosen, lines, picture });
         hold_clip(app, ui, (i, c), &clip, r.intersect(lane), scale, lines);
     }
     drag(app, ui, i, scale);
@@ -521,7 +536,7 @@ fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
     let after = scale.x(app.length);
     if after < lane.right() {
         let beyond = lane.with_min_x(after.max(lane.left()));
-        p.rect_filled(beyond, 0.0, Color32::from_black_alpha(70));
+        p.rect_filled(beyond, 0.0, Color32::from_black_alpha(90));
     }
     header(app, ui, i, side, folded);
 }
@@ -537,79 +552,134 @@ fn grid(p: &Painter, r: Rect, scale: &Scale) {
         }
         // Every fourth one stands out.
         let strong = (n as i64) % 4 == 0;
-        let ink = Color32::from_black_alpha(if strong { 62 } else { 26 });
+        let ink = Color32::from_white_alpha(if strong { 20 } else { 7 });
         p.vline(x, r.y_range(), Stroke::new(1.0, ink));
         n += 1.0;
     }
 }
 
-type Look = (Color32, bool, bool, Option<eframe::egui::TextureId>);
+/// How a clip is shown.
+struct Look {
+    /// What it lies on.
+    table: Color32,
+    visible: bool,
+    chosen: bool,
+    lines: bool,
+    picture: Option<eframe::egui::TextureId>,
+}
 
-fn show_clip(
-    app: &App,
-    ui: &Ui,
-    p: &Painter,
-    (layer, _): (usize, usize),
-    clip: &Clip,
-    r: Rect,
-    (tint, chosen, lines, picture): Look,
-) {
-    let r = r.shrink2(vec2(0.5, 1.0));
-    let title = r.with_max_y((r.top() + TITLE).min(r.bottom()));
-    let body = r.with_min_y(title.bottom());
-    p.rect_filled(r, 2.0, tint.gamma_multiply(if lines { 0.35 } else { 0.62 }));
-    let round = CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 };
-    p.rect_filled(title, round, tint);
-    let name = p.with_clip_rect(title.shrink2(vec2(10.0, 0.0)).intersect(p.clip_rect()));
-    // It stays in sight when the clip begins before the window.
-    let x = title.left().max(p.clip_rect().left()) + 11.0;
-    let name_at = pos2(x, title.center().y);
-    name.text(name_at, Align2::LEFT_CENTER, &app.drawing.layers[layer].name, font(11.0), INK);
-    if let Some(picture) = picture.filter(|_| body.height() > 20.0) {
-        // The same picture along the clip, as on a strip of film.
+fn show_clip(app: &App, p: &Painter, layer: usize, clip: &Clip, r: Rect, look: &Look) {
+    let r = r.shrink2(vec2(0.5, 3.0));
+    let strip = p.with_clip_rect(r.intersect(p.clip_rect()));
+    let [red, green, blue] = app.drawing.paper;
+    let paper = Color32::from_rgb(red, green, blue);
+    let bright =
+        |c: Color32| f32::from(c.r()) * 0.3 + f32::from(c.g()) * 0.59 + f32::from(c.b()) * 0.11;
+    let ink = if bright(paper) > 125.0 { DARK } else { Color32::from_gray(225) };
+    p.rect_filled(r, 3.0, paper);
+    if let Some(picture) = look.picture.filter(|_| r.height() > 40.0) {
+        // The drawing all along the strip. Behind a line it is only a trace.
         let shape = crate::sheet::size(app.place());
-        let wide = (body.height() - 6.0) * (shape.x / shape.y).clamp(0.3, 3.0);
-        let strip = p.with_clip_rect(body.shrink(1.0).intersect(p.clip_rect()));
-        let from = ((p.clip_rect().left() - body.left()) / (wide + 6.0)).floor().max(0.0);
-        let mut x = body.left() + 4.0 + from * (wide + 6.0);
+        let wide = r.height() * (shape.x / shape.y).clamp(0.3, 3.0);
+        let from = ((p.clip_rect().left() - r.left()) / wide).floor().max(0.0);
+        let mut x = r.left() + from * wide;
         let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        let [red, green, blue] = app.drawing.paper;
-        while x < body.right().min(p.clip_rect().right()) {
-            let one =
-                Rect::from_min_size(pos2(x, body.top() + 3.0), vec2(wide, body.height() - 6.0));
-            strip.rect_filled(one, 1.0, Color32::from_rgb(red, green, blue));
-            strip.image(picture, one, whole, Color32::WHITE);
-            x += wide + 6.0;
+        let tint = Color32::from_white_alpha(if look.lines { 60 } else { 255 });
+        while x < r.right().min(p.clip_rect().right()) {
+            let one = Rect::from_min_size(pos2(x, r.top()), vec2(wide, r.height()));
+            strip.image(picture, one, whole, tint);
+            x += wide;
         }
     }
     let (enter, leave) = clip.spans();
     let wide = r.width() / clip.length().max(1e-3);
     for (span, t, comes) in [(enter, clip.enter, true), (leave, clip.leave, false)] {
-        if span <= 0.0 || body.height() < 4.0 {
-            continue;
-        }
-        let long = span * wide;
-        let (out, full) = if comes {
-            (body.left(), body.left() + long)
-        } else {
-            (body.right(), body.right() - long)
-        };
-        // What is not there yet is dark, above a slope.
-        let dark = [pos2(out, body.top()), pos2(full, body.top()), pos2(out, body.bottom())];
-        p.add(Shape::convex_polygon(dark.to_vec(), Color32::from_black_alpha(95), Stroke::NONE));
-        p.line_segment([dark[1], dark[2]], Stroke::new(1.5, INK));
-        let words = ui.painter().layout_no_wrap(t.way.name().into(), font(10.0), Color32::WHITE);
-        if words.size().x + 8.0 < long {
-            let x = if comes { out + 4.0 } else { out - 4.0 - words.size().x };
-            p.galley(pos2(x, body.top() + 2.0), words, Color32::WHITE);
+        if span > 0.0 {
+            cut(&strip, r, (t.way, span * wide, comes), look.table);
         }
     }
-    let edge = if chosen {
-        Stroke::new(2.0, INK)
+    // Its name stays in sight when the clip begins before the window.
+    // It comes after the cut, if there is room.
+    let after = r.left() + enter * wide;
+    let after = if after + 40.0 < r.right() { after } else { r.left() };
+    let x = after.max(p.clip_rect().left()) + 8.0;
+    let name = p.layout_no_wrap(app.drawing.layers[layer].name.clone(), font(10.5), ink);
+    let at = pos2(x, r.top() + 8.0 - name.size().y / 2.0);
+    let plate = Rect::from_min_size(at, name.size()).expand2(vec2(4.0, 0.0));
+    strip.rect_filled(plate, 2.0, paper.gamma_multiply(0.8));
+    strip.galley(at, name, ink);
+    if !look.visible {
+        p.rect_filled(r, 3.0, look.table.gamma_multiply(0.72));
+    }
+    let edge = if look.chosen {
+        Stroke::new(2.0, GOLD)
     } else {
-        Stroke::new(1.0, Color32::from_black_alpha(120))
+        Stroke::new(1.0, Color32::from_black_alpha(110))
     };
-    p.rect_stroke(r, 2.0, edge, StrokeKind::Inside);
+    p.rect_stroke(r, 3.0, edge, StrokeKind::Inside);
+}
+
+/// Cuts the end of a strip so that one sees how the layer comes, or goes.
+fn cut(p: &Painter, r: Rect, (way, long, comes): (Way, f32, bool), table: Color32) {
+    if way == Way::Fade {
+        let (out, full) =
+            if comes { (r.left(), r.left() + long) } else { (r.right(), r.right() - long) };
+        let mut wash = Mesh::default();
+        for (x, ink) in [(out, table), (full, Color32::TRANSPARENT)] {
+            wash.colored_vertex(pos2(x, r.top()), ink);
+            wash.colored_vertex(pos2(x, r.bottom()), ink);
+        }
+        wash.add_triangle(0, 1, 2);
+        wash.add_triangle(1, 2, 3);
+        p.add(wash);
+        return;
+    }
+    // Grain is coarse, a cut is clean.
+    let (across, down) = match way {
+        Way::Dissolve => ((long / 90.0).max(3.5), 4.0),
+        Way::Draw => ((long / 150.0).max(2.0), 3.0),
+        _ => ((long / 220.0).max(1.0), 1.0),
+    };
+    let rows = (r.height() / down).ceil().max(1.0) as i64;
+    let tall = r.height() / rows as f32;
+    let mut x = 0.0;
+    let mut column = 0;
+    while x < long {
+        let share = (x + across / 2.0) / long;
+        let hides = |row: i64| {
+            let off = ((row as f32 + 0.5) / rows as f32 - 0.5).abs() * 2.0;
+            match way {
+                Way::Cut | Way::Fade => 0.0,
+                // Slats that open.
+                Way::Wipe => f32::from((share * 6.0).fract() > share),
+                Way::Iris => f32::from(off > (1.0 - (1.0 - share).powi(2)).sqrt()),
+                Way::Dissolve => f32::from(hash(column, row, 3) > share),
+                // The tail of an arrow.
+                Way::Slide => f32::from(off < 1.0 - share),
+                Way::Zoom => f32::from(off > share),
+                // The hairs of a brush.
+                Way::Draw => f32::from(hash(row, 0, 5) * 0.9 > share),
+            }
+        };
+        let left = if comes { r.left() + x } else { r.right() - x - across };
+        let mut row = 0;
+        while row < rows {
+            let hidden = hides(row);
+            let mut end = row + 1;
+            while end < rows && hides(end) == hidden {
+                end += 1;
+            }
+            if hidden > 0.0 {
+                let top = r.top() + row as f32 * tall;
+                let size = vec2(across + 0.4, (end - row) as f32 * tall + 0.4);
+                let part = Rect::from_min_size(pos2(left, top), size);
+                p.rect_filled(part, 0.0, table.gamma_multiply(hidden));
+            }
+            row = end;
+        }
+        x += across;
+        column += 1;
+    }
 }
 
 /// Lets the hand take a clip, its edges, and the corners of its transitions.
@@ -653,9 +723,8 @@ fn hold_clip(
             let corner = ui.interact(spot.expand(3.0), key, Sense::drag());
             if near || held || app.arrange.clip == Some((i, c)) {
                 let lit = corner.hovered() || corner.dragged();
-                let fill = if lit { ON } else { FIELD };
-                let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-                p.rect(spot, 1.0, fill, Stroke::new(1.0, INK), StrokeKind::Inside);
+                let p = ui.painter().with_clip_rect(r.expand(5.0).intersect(ui.clip_rect()));
+                p.circle(spot.center(), if lit { 5.5 } else { 4.2 }, GOLD, Stroke::new(1.5, DARK));
             }
             let corner = corner.on_hover_text("Drag it into the clip for a transition");
             grips.push((corner, grip, CursorIcon::ResizeHorizontal));
@@ -800,7 +869,7 @@ fn drag(app: &mut App, ui: &Ui, i: usize, scale: &Scale) {
 fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     let target = chosen(app, i);
     let knob = target.knob();
-    let inner = body.shrink2(vec2(0.0, 7.0));
+    let inner = body.shrink2(vec2(0.0, 8.0));
     let y = |v: f32| inner.bottom() - inner.height() * v;
     let value = |y: f32| ((inner.bottom() - y) / inner.height()).clamp(0.0, 1.0);
     let hit = ui.interact(body, Id::unique("line").with(i), Sense::click_and_drag());
@@ -882,9 +951,12 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     let (from, to) = (body.left(), body.right());
     let Some(lane) = layer.lane(target) else {
         let at = y(layer.rest(target));
-        let dashes =
-            Shape::dashed_line(&[pos2(from, at), pos2(to, at)], Stroke::new(1.5, RED), 6.0, 4.0);
-        p.extend(dashes);
+        // Nothing is plugged yet: a trace of where the knob rests.
+        let mut x = from + 4.0;
+        while x < to {
+            p.circle(pos2(x, at), 1.5, DIM, Stroke::new(0.5, DARK));
+            x += 9.0;
+        }
         if let Some(at) = hover {
             read(&p, at, knob.name, knob.value(value(at.y)));
         }
@@ -895,11 +967,15 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     path.push(pos2(from.min(dots[0].x), dots[0].y));
     path.extend(&dots);
     path.push(pos2(to.max(dots[dots.len() - 1].x), dots[dots.len() - 1].y));
-    p.add(Shape::line(path, Stroke::new(1.8, RED)));
+    // A cable, with its shadow.
+    let shadow = path.iter().map(|d| *d + vec2(0.0, 1.5)).collect();
+    p.add(Shape::line(shadow, Stroke::new(3.6, Color32::from_black_alpha(80))));
+    p.add(Shape::line(path, Stroke::new(2.4, CABLE)));
     let over = held.or_else(|| hover.and_then(near));
     for (k, d) in dots.iter().enumerate() {
-        let (size, fill) = if over == Some(k) { (4.8, ON) } else { (3.6, FIELD) };
-        p.circle(*d, size, fill, Stroke::new(1.4, RED));
+        let (size, ring) = if over == Some(k) { (5.6, GOLD) } else { (4.4, CABLE) };
+        p.circle(*d, size, DARK, Stroke::new(2.0, ring));
+        p.circle_filled(*d, 1.4, PALE);
     }
     let shown = held.or(over).and_then(|k| Some((dots.get(k)?, lane.points.get(k)?.1)));
     if let Some((at, v)) = shown {
@@ -907,7 +983,7 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     } else if let Some(at) = hover {
         // A point would come here.
         let now = lane.at(scale.second(at.x));
-        p.circle_stroke(pos2(at.x, y(now)), 3.6, Stroke::new(1.2, RED));
+        p.circle(pos2(at.x, y(now)), 3.8, DARK, Stroke::new(1.5, CABLE));
         read(&p, at, knob.name, knob.value(now));
     }
 }
@@ -938,74 +1014,85 @@ fn chosen(app: &App, i: usize) -> Target {
 }
 
 fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
-    let tint = TINTS[i % TINTS.len()];
     let layer = &app.drawing.layers[i];
     let (visible, name) = (layer.visible, layer.name.clone());
     let automated = !layer.lanes.is_empty();
-    let main = r.with_max_x(r.right() - 76.0);
+    let ink = layer.marks.last().map(|m| m.mark.settings.ink.on(app.drawing.paper));
+    let active = i == app.drawing.active;
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    let dim = Color32::from_rgb(tint.r() / 2 + 20, tint.g() / 2 + 20, tint.b() / 2 + 20);
-    p.rect_filled(main, 0.0, dim);
-    p.rect_filled(r.with_min_x(main.right() + 1.0), 0.0, GROUND);
-    let title = main.with_max_y(main.top() + FOLDED - 2.0);
-    p.rect_filled(title, 0.0, tint);
+    p.rect_filled(r, 0.0, if active { CHOSEN } else { HEADER });
+    if active {
+        p.rect_filled(r.with_max_x(r.left() + 3.0), 0.0, GOLD);
+    }
+    let title = r.with_max_y(r.top() + FOLDED - 1.0);
     let hit = ui.interact(title, Id::unique("track").with(i), Sense::click());
     if hit.clicked() {
         app.choose_layer(i);
     }
-    let fold =
-        Rect::from_center_size(pos2(title.left() + 12.0, title.center().y), vec2(16.0, 16.0));
+    let middle = title.center().y;
+    let c = pos2(title.left() + 14.0, middle);
+    let fold = Rect::from_center_size(c, vec2(18.0, 20.0));
     let turn = ui.interact(fold, Id::unique("fold").with(i), Sense::click());
-    p.circle_stroke(fold.center(), 6.0, Stroke::new(1.0, INK));
-    let c = fold.center();
     let tip = if folded {
-        [vec2(-2.0, -3.0), vec2(3.0, 0.0), vec2(-2.0, 3.0)]
+        [vec2(-2.5, -4.0), vec2(3.5, 0.0), vec2(-2.5, 4.0)]
     } else {
-        [vec2(-3.0, -2.0), vec2(3.0, -2.0), vec2(0.0, 3.0)]
+        [vec2(-4.0, -2.5), vec2(4.0, -2.5), vec2(0.0, 3.5)]
     };
-    p.add(Shape::convex_polygon(tip.map(|v| c + v).to_vec(), INK, Stroke::NONE));
+    let shade = if turn.hovered() { Color32::WHITE } else { DIM };
+    p.add(Shape::convex_polygon(tip.map(|v| c + v).to_vec(), shade, Stroke::NONE));
     if turn.clicked() && !app.arrange.folded.remove(&i) {
         app.arrange.folded.insert(i);
     }
-    let words = p.with_clip_rect(title.with_max_x(title.right() - 12.0).intersect(p.clip_rect()));
-    let at = pos2(title.left() + 24.0, title.center().y);
-    words.text(at, Align2::LEFT_CENTER, &name, font(12.0), INK);
-    if automated {
-        p.circle_filled(pos2(title.right() - 9.0, title.center().y), 3.0, RED);
+    // A drop of its ink.
+    if let Some([red, green, blue]) = ink {
+        let ink = Color32::from_rgb(red, green, blue);
+        p.circle(pos2(title.left() + 30.0, middle), 4.5, ink, Stroke::new(1.0, DIM));
     }
+    let shade = if visible { Color32::from_gray(238) } else { DIM };
+    let words = p.with_clip_rect(title.with_max_x(title.right() - 56.0).intersect(p.clip_rect()));
+    let at = pos2(title.left() + 41.0, middle);
+    words.text(at, Align2::LEFT_CENTER, &name, font(12.5), shade);
 
-    let on = Rect::from_min_size(pos2(main.right() + 6.0, r.top() + 2.0), vec2(34.0, 17.0));
-    let number = (i + 1).to_string();
-    if button(ui, on, &number, visible).on_hover_text("Show or hide the layer").clicked() {
+    let spot = |x: f32| Rect::from_center_size(pos2(title.right() - x, middle), vec2(22.0, 20.0));
+    let eye = ui.interact(spot(15.0), Id::unique("track eye").with(i), Sense::click());
+    let picture = if visible { icons::eye } else { icons::shut };
+    let shade = if eye.hovered() { Color32::WHITE } else { shade };
+    picture(&p, Rect::from_center_size(spot(15.0).center(), vec2(16.0, 16.0)), shade);
+    if eye.on_hover_text("Show or hide the layer. Alt: only this one").clicked() {
         app.remember();
-        app.drawing.layers[i].visible ^= true;
+        if ui.input(|i| i.modifiers.alt) {
+            layers::alone(&mut app.drawing, i);
+        } else {
+            app.drawing.layers[i].visible ^= true;
+        }
         app.redraw_layers();
     }
-    let solo = Rect::from_min_size(on.min + vec2(38.0, 0.0), vec2(22.0, 17.0));
-    let layers = &app.drawing.layers;
-    let alone = layers.len() > 1 && layers.iter().enumerate().all(|(k, l)| l.visible == (k == i));
-    if button(ui, solo, "S", alone).on_hover_text("Only this one, or all again").clicked() {
-        app.remember();
-        layers::alone(&mut app.drawing, i);
-        app.redraw_layers();
+    let patch = ui.interact(spot(39.0), Id::unique("track patch").with(i), Sense::click());
+    // Blue as its cables when some knob of it follows a line.
+    let shade = match (patch.hovered(), automated) {
+        (true, _) => Color32::WHITE,
+        (false, true) => CABLE,
+        (false, false) => DIM,
+    };
+    icons::cables(&p, Rect::from_center_size(spot(39.0).center(), vec2(17.0, 17.0)), shade);
+    if patch.on_hover_text("Open its patch in the rack (Space comes back)").clicked() {
+        app.edit_patch_of(i);
     }
     if folded {
         return;
     }
-    let wide = vec2(main.width() - 12.0, 18.0);
-    let first = Rect::from_min_size(pos2(main.left() + 6.0, title.bottom() + 5.0), wide);
-    let second = first.translate(vec2(0.0, 22.0));
-    choosers(app, ui, i, first, second);
-    let patch = Rect::from_min_size(pos2(on.left(), first.top()), vec2(60.0, 18.0));
-    let hint = "Open its patch in the rack (Space comes back)";
-    if button(ui, patch, "Patch", false).on_hover_text(hint).clicked() {
-        app.edit_patch_of(i);
-    }
+    let first = Rect::from_min_size(r.min + vec2(12.0, FOLDED + 4.0), vec2(SIDE - 24.0, 21.0));
+    let second = first.translate(vec2(0.0, 25.0));
     let target = chosen(app, i);
-    if app.drawing.layers[i].lane(target).is_some() {
-        let r = Rect::from_min_size(pos2(on.left(), second.top()), vec2(60.0, 18.0));
+    let lined = app.drawing.layers[i].lane(target).is_some();
+    let clear = second.with_min_x(second.right() - 21.0);
+    choosers(app, ui, i, first, if lined { second.with_max_x(clear.left() - 3.0) } else { second });
+    if lined {
+        let hit = ui.interact(clear, Id::unique("track clear").with(i), Sense::click());
+        p.rect_filled(clear, 4.0, if hit.hovered() { PRESSED } else { FIELD });
+        icons::clear(&p, clear.shrink(6.0), PALE);
         let hint = "Remove this line: the knob rests where the patch has it";
-        if button(ui, r, "Clear", false).on_hover_text(hint).clicked() {
+        if hit.on_hover_text(hint).clicked() {
             app.remember();
             app.drawing.layers[i].lanes.retain(|l| l.target != target);
             app.retimed();
@@ -1031,7 +1118,11 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
     // A line that exists is worth more than the first knob.
     let open = |all: Vec<Target>| all.iter().find(|t| lanes.contains(t)).or(all.first()).copied();
     let dot = |some: bool| if some { "\u{2022}" } else { "" };
-    let menu = field(ui, first, &whose, Id::unique("device").with(i));
+    let sign = match target {
+        Target::Knob { kind, .. } => rack::icon(kind),
+        _ => icons::layers,
+    };
+    let menu = field(ui, first, Some(sign), &whose, false, Id::unique("device").with(i));
     Popup::menu(&menu).frame(menu_frame()).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let own = Target::OWN.to_vec();
@@ -1050,7 +1141,8 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
             }
         }
     });
-    let menu = field(ui, second, target.knob().name, Id::unique("knob of").with(i));
+    let lined = lanes.contains(&target);
+    let menu = field(ui, second, None, target.knob().name, lined, Id::unique("knob of").with(i));
     Popup::menu(&menu).frame(menu_frame()).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let all = match target {
@@ -1091,7 +1183,7 @@ fn show_sound(app: &mut App, ui: &Ui, area: Rect, time: Rect, scale: &Scale) {
     };
     let lane = Rect::from_x_y_ranges(time.x_range(), area.top() + 1.0..=area.bottom());
     let p = ui.painter().with_clip_rect(area);
-    p.rect_filled(lane, 0.0, Color32::from_rgb(112, 112, 112));
+    p.rect_filled(area.with_min_y(area.top() + 1.0), 0.0, DARK);
     let end = scale.x(app.length).min(lane.right());
     let part = outline.len() as f32 / track.seconds();
     let (mut x, middle) = (lane.left() + 0.5, lane.center().y);
@@ -1099,11 +1191,12 @@ fn show_sound(app: &mut App, ui: &Ui, area: Rect, time: Rect, scale: &Scale) {
         let at = excerpt.at(scale.second(x));
         let v = outline.get((at * part) as usize).copied().unwrap_or(0.0);
         let half = 0.5 + v * (lane.height() / 2.0 - 3.0);
-        p.vline(x, middle - half..=middle + half, Stroke::new(1.0, INK));
+        p.vline(x, middle - half..=middle + half, Stroke::new(1.0, DIM));
         x += 1.0;
     }
-    let side = area.with_min_x(time.right());
-    let at = pos2(side.left() + 10.0, side.center().y);
+    let at = pos2(area.left() + 41.0, area.center().y);
+    let note = Rect::from_center_size(pos2(area.left() + 24.0, at.y), vec2(17.0, 17.0));
+    icons::note(&p, note, PALE);
     let name: String = track.name.chars().take(24).collect();
     p.text(at, Align2::LEFT_CENTER, name, font(11.5), PALE);
 }
@@ -1249,41 +1342,40 @@ fn words(ui: &mut Ui, text: &str) {
 
 /// A button of the head.
 fn push(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let words = ui.painter().layout_no_wrap(text.into(), font(11.5), INK);
-    let (r, hit) = ui.allocate_exact_size(vec2(words.size().x + 14.0, 20.0), Sense::click());
+    let words = ui.painter().layout_no_wrap(text.into(), font(11.5), PALE);
+    let (r, hit) = ui.allocate_exact_size(vec2(words.size().x + 16.0, 21.0), Sense::click());
     plate(ui, r, &hit, text, on);
     hit
 }
 
-fn button(ui: &Ui, r: Rect, text: &str, on: bool) -> Response {
-    let hit = ui.interact(
-        r,
-        Id::unique("arrange button").with((text, r.min.y as i32, r.min.x as i32)),
-        Sense::click(),
-    );
-    plate(ui, r, &hit, text, on);
+fn button(ui: &Ui, r: Rect, text: &str) -> Response {
+    let hit = ui.interact(r, Id::unique("arrange button").with(text), Sense::click());
+    plate(ui, r, &hit, text, false);
     hit
 }
 
 fn plate(ui: &Ui, r: Rect, hit: &Response, text: &str, on: bool) {
-    let fill = match (on, hit.hovered()) {
-        (true, _) => ON,
-        (false, true) => Color32::WHITE,
-        (false, false) => FIELD,
-    };
-    ui.painter().rect(r, 2.0, fill, Stroke::new(1.0, INK), StrokeKind::Inside);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font(11.5), INK);
+    let fill = if on || hit.hovered() { PRESSED } else { FIELD };
+    let ink = if on { Color32::WHITE } else { Color32::from_gray(232) };
+    ui.painter().rect_filled(r, 4.0, fill);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font(11.5), ink);
 }
 
-/// A field that opens a menu.
-fn field(ui: &Ui, r: Rect, text: &str, id: Id) -> Response {
+/// A field that opens a menu. A jack shows that something is plugged there.
+fn field(ui: &Ui, r: Rect, sign: Option<Icon>, text: &str, plugged: bool, id: Id) -> Response {
     let hit = ui.interact(r, id, Sense::click());
-    let fill = if hit.hovered() { Color32::WHITE } else { FIELD };
     let p = ui.painter();
-    p.rect(r, 1.0, fill, Stroke::new(1.0, INK), StrokeKind::Inside);
-    p.text(pos2(r.left() + 7.0, r.center().y), Align2::LEFT_CENTER, text, font(11.5), INK);
-    let c = pos2(r.right() - 9.0, r.center().y);
-    let tip = [vec2(-4.0, -2.5), vec2(4.0, -2.5), vec2(0.0, 3.5)].map(|v| c + v);
-    p.add(Shape::convex_polygon(tip.to_vec(), INK, Stroke::NONE));
+    p.rect_filled(r, 4.0, if hit.hovered() { PRESSED } else { FIELD });
+    let c = pos2(r.left() + 13.0, r.center().y);
+    if let Some(sign) = sign {
+        sign(p, Rect::from_center_size(c, vec2(15.0, 15.0)), PALE);
+    } else {
+        p.circle(c, 4.4, DARK, Stroke::new(2.0, if plugged { CABLE } else { DIM }));
+    }
+    let ink = Color32::from_gray(235);
+    p.text(pos2(r.left() + 27.0, r.center().y), Align2::LEFT_CENTER, text, font(11.5), ink);
+    let c = pos2(r.right() - 11.0, r.center().y);
+    let tip = [vec2(-3.5, -2.0), vec2(3.5, -2.0), vec2(0.0, 3.0)].map(|v| c + v);
+    p.add(Shape::convex_polygon(tip.to_vec(), DIM, Stroke::NONE));
     hit
 }
