@@ -15,6 +15,7 @@ use nigredo::{Blend, Colour, Drawing, Effect, Group, Layer, Placed};
 
 use crate::app::App;
 use crate::effects::{self, Subject};
+use crate::history;
 use crate::icons::{self, Icon};
 use crate::surface::same;
 use crate::theme::{PRESSED, skin};
@@ -31,6 +32,9 @@ const FOOT: f32 = 34.0;
 
 pub struct Panel {
     pub open: bool,
+    /// Shows the history instead of the layers.
+    pub history: bool,
+    pub past: history::Tab,
     /// What the opacity, the blend mode and the effects are those of.
     on: Subject,
     /// Layers chosen with the active one.
@@ -48,6 +52,8 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             open: false,
+            history: false,
+            past: history::Tab::default(),
             on: Subject::Layer,
             others: Vec::new(),
             renaming: None,
@@ -64,6 +70,8 @@ impl Default for Panel {
 pub enum Named {
     Layer(usize),
     Group(u32),
+    /// A version of the history.
+    Version(usize),
 }
 
 /// A name being typed.
@@ -172,11 +180,18 @@ pub fn keys(app: &mut App, ui: &Ui) {
             grant(app, Wish::Scatter(id));
         }
     } else if hit(Modifiers::COMMAND, Key::G) {
-        app.panel.open = true;
+        (app.panel.open, app.panel.history) = (true, false);
         grant(app, Wish::Gather);
     }
+    if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::H) {
+        let shown = app.panel.open && app.panel.history;
+        (app.panel.open, app.panel.history) = (!shown, true);
+    }
+    if hit(Modifiers::COMMAND, Key::K) {
+        history::keep(app);
+    }
     if hit(Modifiers::NONE, Key::F2) {
-        app.panel.open = true;
+        (app.panel.open, app.panel.history) = (true, false);
         let d = &app.drawing;
         match app.panel.subject(d) {
             Subject::Group(id) => {
@@ -211,17 +226,40 @@ pub fn show(app: &mut App, ui: &mut Ui, free: Rect) {
 
     let head = Rect::from_min_size(area.min, vec2(WIDTH, 30.0)).shrink2(vec2(10.0, 0.0));
     let mut head = ui.new_child(place(head).layout(row).id_salt("head"));
-    head.label(RichText::new("Layers").size(14.0).color(skin().text));
+    for (name, history, hint) in [
+        ("Layers", false, "Layers and effects (Cmd/Ctrl L)"),
+        ("History", true, "Steps and versions (Cmd/Ctrl Shift H)"),
+    ] {
+        let on = app.panel.history == history;
+        let ink = if on { skin().text } else { skin().faint };
+        let text = RichText::new(name).size(14.0).color(ink);
+        let tab = eframe::egui::Label::new(text).selectable(false).sense(Sense::click());
+        let tab = head.add(tab).on_hover_text(hint);
+        if on {
+            let y = area.top() + 28.0;
+            head.painter().hline(tab.rect.x_range(), y, Stroke::new(2.0, PRESSED));
+        }
+        if tab.clicked() {
+            app.panel.history = history;
+            app.panel.renaming = None;
+            app.try_on(None);
+        }
+        head.add_space(6.0);
+    }
     head.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if tool(ui, icons::clear, true).on_hover_text("Close (Cmd/Ctrl L)").clicked() {
             app.panel.open = false;
         }
     });
 
+    if app.panel.history {
+        history::show(app, ui, all.with_min_y(all.top() + 32.0));
+        return;
+    }
+
     let look = Rect::from_min_size(area.min + vec2(0.0, 30.0), vec2(WIDTH, 28.0));
     let mut look = ui.new_child(place(look.shrink2(vec2(10.0, 0.0))).layout(row).id_salt("look"));
     show_look(app, &mut look, &mut wish);
-    app.let_go(ui);
 
     let foot = area.with_min_y(area.bottom() - FOOT);
     ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, skin().edge));
@@ -304,7 +342,7 @@ fn show_look(app: &mut App, ui: &mut Ui, wish: &mut Option<Wish>) {
     slider(ui, 100.0, &mut opacity, 0.0..=1.0);
     label(ui, &format!("{:.0} %", opacity * 100.0));
     if opacity != before {
-        app.hold();
+        app.hold(icons::layers, "Opacity", &subject.name(&app.drawing));
         let d = &mut app.drawing;
         match subject {
             Subject::Group(id) => {
@@ -380,11 +418,19 @@ pub fn name_field(app: &mut App, ui: &mut Ui, what: Named, away: bool, r: Rect) 
         let old = match what {
             Named::Layer(i) => d.layers.get(i).map(|l| &l.name),
             Named::Group(id) => d.group(id).map(|g| &g.name),
+            Named::Version(k) => app.files.versions().get(k).map(|v| &v.name),
         };
-        if !name.is_empty() && old.is_some_and(|old| *old != name) {
-            app.remember();
+        if let Named::Version(k) = what {
+            if !name.is_empty() {
+                app.files.rename_version(k, name);
+            }
+        } else if !name.is_empty()
+            && let Some(old) = old.filter(|old| **old != name).cloned()
+        {
+            app.remember_on(icons::rename, "Rename", &old);
             let d = &mut app.drawing;
             match what {
+                Named::Version(_) => {}
                 Named::Layer(i) => d.layers[i].name = name,
                 Named::Group(id) => {
                     d.groups
@@ -434,7 +480,7 @@ fn badge(ui: &Ui, r: Rect, list: &[Effect]) {
     p.text(at, Align2::RIGHT_CENTER, on.to_string(), font, skin().faint);
 }
 
-fn fold_mark(ui: &Ui, c: eframe::egui::Pos2, folded: bool, ink: Color32) {
+pub fn fold_mark(ui: &Ui, c: eframe::egui::Pos2, folded: bool, ink: Color32) {
     let tip = if folded {
         [vec2(-2.5, -4.0), vec2(3.5, 0.0), vec2(-2.5, 4.0)]
     } else {
@@ -769,7 +815,33 @@ fn grant(app: &mut App, wish: Wish) {
     }
     let mut chosen = app.panel.chosen(&app.drawing);
     let subject = app.panel.subject(&app.drawing);
-    app.remember();
+    let (icon, text): (Icon, String) = match &wish {
+        Wish::Show(_) | Wish::Alone(_) => (icons::eye, "Show or hide".into()),
+        Wish::Lock(_) => (icons::locked, "Lock or unlock".into()),
+        Wish::Blend(b) => (icons::layers, format!("Mode {}", b.name())),
+        Wish::Carry(..) | Wish::Out(_) => (icons::layers, "Move".into()),
+        Wish::Add => (icons::plus, "New layer".into()),
+        Wish::Gather => (icons::folder, "Group".into()),
+        Wish::Scatter(_) => (icons::folder, "Ungroup".into()),
+        Wish::Copy => (icons::copy, "Copy".into()),
+        Wish::Merge => (icons::merge, "Merge down".into()),
+        Wish::Remove => (icons::bin, "Remove".into()),
+        // They left already.
+        Wish::Pick(..) | Wish::Also(_) | Wish::Until(_) | Wish::Fold(_) => return,
+    };
+    let row = |row: &Row| match *row {
+        Row::Layer(i) => app.drawing.layers[i].name.clone(),
+        Row::Group(id) => Subject::Group(id).name(&app.drawing),
+    };
+    let on = match &wish {
+        Wish::Show(r) | Wish::Carry(r, ..) => row(r),
+        Wish::Alone(i) | Wish::Lock(i) | Wish::Out(i) => row(&Row::Layer(*i)),
+        Wish::Scatter(id) => row(&Row::Group(*id)),
+        Wish::Add => String::new(),
+        _ if subject == Subject::Layer && chosen.len() > 1 => format!("{} layers", chosen.len()),
+        _ => subject.name(&app.drawing),
+    };
+    app.remember_on(icon, text, &on);
     app.settle();
     let d = &mut app.drawing;
     match wish {
@@ -983,67 +1055,5 @@ impl Thumbs {
                 i > latest || live.iter().any(|m| same(&t.marks, m))
             });
         }
-    }
-}
-
-/// What the drawing was, to come back to it.
-#[derive(Clone)]
-pub struct Moment {
-    layers: Vec<Layer>,
-    groups: Vec<Group>,
-    effects: Vec<Effect>,
-    active: usize,
-    seed: u64,
-    /// Which drawing of the session it was.
-    which: usize,
-}
-
-impl Moment {
-    pub fn of(d: &Drawing, which: usize) -> Self {
-        Self {
-            layers: d.layers.clone(),
-            groups: d.groups.clone(),
-            effects: d.effects.clone(),
-            active: d.active,
-            seed: d.seed,
-            which,
-        }
-    }
-
-    /// Returns which drawing it was.
-    pub fn put(self, d: &mut Drawing) -> usize {
-        (d.layers, d.active, d.seed) = (self.layers, self.active, self.seed);
-        (d.groups, d.effects) = (self.groups, self.effects);
-        self.which
-    }
-}
-
-/// Undo and redo. A moment shares its marks with the drawing, so it costs little.
-#[derive(Default)]
-pub struct History {
-    past: Vec<Moment>,
-    future: Vec<Moment>,
-}
-
-const MOMENTS: usize = 200;
-
-impl History {
-    pub fn keep(&mut self, now: Moment) {
-        self.future.clear();
-        self.past.push(now);
-        if self.past.len() > MOMENTS {
-            self.past.remove(0);
-        }
-    }
-
-    pub fn step(&mut self, back: bool, now: Moment) -> Option<Moment> {
-        let (from, to) = if back {
-            (&mut self.past, &mut self.future)
-        } else {
-            (&mut self.future, &mut self.past)
-        };
-        let then = from.pop()?;
-        to.push(now);
-        Some(then)
     }
 }

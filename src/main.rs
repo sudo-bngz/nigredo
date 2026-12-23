@@ -7,6 +7,7 @@ mod ear;
 mod effects;
 mod export_screen;
 mod files;
+mod history;
 mod icons;
 mod layers;
 mod music;

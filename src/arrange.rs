@@ -216,7 +216,7 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
         let add = Rect::from_min_size(r.min + vec2(10.0, 6.0), vec2(88.0, 20.0));
         let hint = format!("A track above the chosen one ({COMMAND} Shift N)");
         if button(ui, add, "+ New layer").on_hover_text(hint).clicked() {
-            app.remember();
+            app.remember_on(icons::plus, "New layer", "");
             app.settle();
             app.add_layer();
         }
@@ -340,7 +340,8 @@ fn show_head(app: &mut App, ui: &mut Ui, area: Rect, scale: &Scale) {
         let id = Id::unique("arrange seconds");
         let going = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
         if !(dragged && going) {
-            app.remember();
+            let on = app.drawing.layers[layer].name.clone();
+            app.remember_on(icons::tracks, "Transition", &on);
         }
         ui.data_mut(|d| d.insert_temp(id, dragged));
         clips_of(app, layer)[clip] = now;
@@ -803,7 +804,8 @@ fn menu(app: &mut App, ui: &mut Ui, (i, c): (usize, usize), bar: f32) {
     } else if item(ui, icons::bin, "Remove", "Backspace", None).clicked() {
         remove(app);
     } else if clip != before {
-        app.remember();
+        let on = app.drawing.layers[i].name.clone();
+        app.remember_on(icons::tracks, "Transition", &on);
         clips_of(app, i)[c] = clip;
         app.retimed();
         ui.close();
@@ -860,7 +862,8 @@ fn drag(app: &mut App, ui: &Ui, i: usize, scale: &Scale) {
         return;
     }
     if !hold.moved {
-        app.remember();
+        let on = app.drawing.layers[hold.layer].name.clone();
+        app.remember_on(icons::tracks, "Move clip", &on);
         hold.moved = true;
     }
     // Always from what was there: a clip that only passes over others spares them.
@@ -903,7 +906,8 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     if let Some(at) = origin.filter(|_| removes)
         && let Some(k) = near(at)
     {
-        app.remember();
+        let on = app.drawing.layers[i].name.clone();
+        app.remember_on(icons::curved, "Remove point", &on);
         let lanes = &mut app.drawing.layers[i].lanes;
         if let Some(l) = lanes.iter_mut().find(|l| l.target == target) {
             l.points.remove(k);
@@ -918,7 +922,7 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
         let known = near(at);
         // Taking a point changes nothing yet.
         if known.is_none() {
-            app.remember();
+            app.remember(icons::curved, "Add point");
         }
         let k = known.unwrap_or_else(|| {
             let lanes = &mut app.drawing.layers[i].lanes;
@@ -949,7 +953,7 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
         // A click that trembles moves nothing.
         let dragging = ui.input(|i| i.pointer.is_decidedly_dragging());
         if dragging && !hold.moved {
-            app.remember();
+            app.remember(icons::curved, "Move point");
         }
         if (dragging || hold.moved)
             && let Some(l) = app.drawing.layers[i].lanes.iter_mut().find(|l| l.target == of)
@@ -1082,7 +1086,7 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     let shade = if eye.hovered() { skin().lit } else { shade };
     picture(&p, Rect::from_center_size(spot(15.0).center(), vec2(16.0, 16.0)), shade);
     if eye.on_hover_text("Show or hide the layer. Alt: only this one").clicked() {
-        app.remember();
+        app.remember_on(icons::eye, "Show or hide", &name);
         if ui.input(|i| i.modifiers.alt) {
             layers::alone(&mut app.drawing, i);
         } else {
@@ -1116,7 +1120,7 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
         icons::clear(&p, clear.shrink(6.0), skin().words);
         let hint = "Remove this line: the knob rests where the patch has it";
         if hit.on_hover_text(hint).clicked() {
-            app.remember();
+            app.remember_on(icons::curved, "Remove line", &name);
             app.drawing.layers[i].lanes.retain(|l| l.target != target);
             app.retimed();
         }
@@ -1260,7 +1264,8 @@ fn add_clip(app: &mut App, i: usize, scale: &Scale, at: f32) {
     if to - from < SHORTEST || spans.iter().any(|c| c.holds(at)) {
         return;
     }
-    app.remember();
+    let on = app.drawing.layers[i].name.clone();
+    app.remember_on(icons::tracks, "Add clip", &on);
     let length = app.length;
     let place = app.drawing.layers[i].put_clip(Clip::new(from, to), length);
     app.arrange.clip = Some((i, place));
@@ -1287,7 +1292,8 @@ fn split(app: &mut App) {
         app.note = "Put the playhead inside the clip to split it there.".into();
         return;
     }
-    app.remember();
+    let on = app.drawing.layers[i].name.clone();
+    app.remember_on(icons::steps, "Split clip", &on);
     let clips = clips_of(app, i);
     clips[c] = Clip { to: now, leave: Transition::default(), ..clip };
     clips.insert(c + 1, Clip { from: now, enter: Transition::default(), ..clip });
@@ -1299,7 +1305,8 @@ fn duplicate(app: &mut App) {
     let Some((i, _, clip)) = current(app) else {
         return;
     };
-    app.remember();
+    let on = app.drawing.layers[i].name.clone();
+    app.remember_on(icons::copy, "Copy clip", &on);
     let copy = Clip { from: clip.to, to: clip.to + clip.length(), ..clip };
     let length = app.length;
     let place = app.drawing.layers[i].put_clip(copy, length);
@@ -1315,7 +1322,8 @@ fn remove(app: &mut App) {
     let Some((i, c)) = app.arrange.clip.take() else {
         return;
     };
-    app.remember();
+    let on = app.drawing.layers[i].name.clone();
+    app.remember_on(icons::bin, "Remove clip", &on);
     let clips = clips_of(app, i);
     if c < clips.len() {
         clips.remove(c);
@@ -1341,7 +1349,8 @@ fn cross(app: &mut App) {
         app.note = "No clip begins after this one. Give another layer a clip further on.".into();
         return;
     };
-    app.remember();
+    let on = app.drawing.layers[i].name.clone();
+    app.remember_on(icons::merge, "Cross clips", &on);
     let way = if clip.leave.way == Way::Cut { Way::Fade } else { clip.leave.way };
     let shared = clip.to - other.from;
     let most = clip.length().min(other.to - clip.to) / 2.0;
