@@ -12,12 +12,14 @@ use nigredo::project::{Cue, EXTENSION, Hand, Paper, Project};
 use nigredo::render::View;
 use nigredo::track::{Excerpt, Track};
 use nigredo::{
-    Clock, Colour, Drawing, Ink, Layer, Mark, Patch, Placed, Sample, Settings, Shape, Tool,
+    Clock, Colour, Drawing, Effect, Ink, Layer, Mark, Patch, Placed, Sample, Settings, Shape,
+    Target, Tool,
 };
 
 use crate::arrange::{self, Arrange};
 use crate::bench::Bench;
 use crate::ear::Ear;
+use crate::effects::Subject;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
 use crate::files::{Files, Print};
 use crate::layers::{self, History, Moment, Panel};
@@ -55,7 +57,9 @@ h            this help
 cmd/ctrl z   undo, and shift to redo (cables in the rack)
 alt click    pick a mark and its patch
 cmd/ctrl 1   first patch, 2 for the second...
-cmd/ctrl l   layers, and shift n for a new one
+cmd/ctrl l   layers and effects, and shift n for a new layer
+cmd/ctrl g   group the chosen layers, and shift to ungroup
+f2           rename the layer or the group
 cmd/ctrl t   arrangement: space plays, cmd d copies, cmd e splits";
 
 /// What plays on the sheet.
@@ -141,6 +145,10 @@ pub struct App {
     flash: Option<(Bounds, f64)>,
     /// Draws the sheet while a knob turns many marks at once.
     tuner: Option<(Projector, Arc<Drawing>)>,
+    /// Draws the sheet when there are effects on it, and the drawing it has.
+    lens: Option<(Projector, Arc<Drawing>)>,
+    /// Effects that are only tried on, while the pointer is over their names.
+    trial: Option<(Subject, Vec<Effect>)>,
     /// The last mark is still wet, and follows the patch.
     pending: bool,
     /// The film: `None` while the sheet is still.
@@ -212,6 +220,8 @@ impl App {
             picking: false,
             flash: None,
             tuner: None,
+            lens: None,
+            trial: None,
             pending: false,
             film: None,
             length: 8.0,
@@ -232,6 +242,8 @@ impl App {
         let (tempo, bars) = (self.music.tempo, self.music.bars);
         Print {
             layers: d.layers.clone(),
+            groups: d.groups.clone(),
+            effects: d.effects.clone(),
             // One that nobody touched comes and goes with the toolbar.
             patches: self.bench.stands()[..]
                 .iter()
@@ -413,6 +425,9 @@ impl App {
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
             self.panel.open = !self.panel.open;
         }
+        if self.wet.is_none() {
+            layers::keys(self, ui);
+        }
         if !self.rack_open {
             if ui.input_mut(|i| i.consume_key(both, Key::Z)) {
                 self.undo(false);
@@ -540,7 +555,7 @@ impl App {
             now: 0.0,
             projector: Projector::new(ui.ctx().clone()),
             copy: Arc::new(self.drawing.clone()),
-            stale: false,
+            stale: true,
         });
         // The projector takes over: the sheet is drawn again when it ends.
         self.surface = None;
@@ -793,7 +808,7 @@ impl App {
         self.drawing.clock = Clock { now: film.now, length: self.length };
         self.drawing.plays = true;
         if std::mem::take(&mut film.stale) {
-            film.copy = Arc::new(self.drawing.clone());
+            film.copy = Arc::new(shown(&self.drawing, self.trial.as_ref()));
         }
         let wet = self.wet.as_ref().filter(|_| !self.blind);
         let clock = self.drawing.clock;
@@ -816,7 +831,7 @@ impl App {
     }
 
     /// Tells the projector that the drawing is no longer the one it has.
-    fn changed(&mut self) {
+    pub fn changed(&mut self) {
         if let Some(film) = &mut self.film {
             film.stale = true;
         }
@@ -889,8 +904,9 @@ impl App {
         }
         let id = self.bench.id();
         let patch = self.bench.patch().clone();
+        let seen = self.drawing.shows(&self.drawing.layers[self.drawing.active]);
         let layer = &mut self.drawing.layers[self.drawing.active];
-        if let Some(last) = layer.marks.last_mut().filter(|_| !layer.locked && layer.visible) {
+        if let Some(last) = layer.marks.last_mut().filter(|_| !layer.locked && seen) {
             let same = match &last.mark.patch {
                 Some(own) => *own == patch,
                 None => Patch::from_settings(&last.mark.settings) == *patch,
@@ -934,7 +950,7 @@ impl App {
     fn pick(&mut self, ctx: &Context, at: Point) {
         self.picking = false;
         let found = self.drawing.layers.iter().enumerate().rev().find_map(|(l, layer)| {
-            if !layer.visible || layer.locked {
+            if !self.drawing.shows(layer) || layer.locked {
                 return None;
             }
             let hit = |p: &Placed| self.drawing.touches(layer, p, at);
@@ -1046,6 +1062,10 @@ impl App {
 
     /// Many marks change at once: another thread draws them until the hand rests.
     fn tune(&mut self) {
+        // The lens follows it anyway.
+        if self.lens.is_some() {
+            return;
+        }
         let copy = Arc::new(self.drawing.clone());
         match &mut self.tuner {
             Some((_, drawing)) => *drawing = copy,
@@ -1070,6 +1090,41 @@ impl App {
         let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
         ui.painter().image(texture.id(), self.canvas, whole, Color32::WHITE);
         true
+    }
+
+    /// Shows the sheet with its effects, which another thread computes. Returns
+    /// whether it had some.
+    fn show_lens(&mut self, ui: &Ui) -> bool {
+        if self.film.is_some() || (self.trial.is_none() && !self.drawing.has_effects()) {
+            self.lens = None;
+            return false;
+        }
+        let ctx = self.ctx.clone();
+        let drawing = shown(&self.drawing, self.trial.as_ref());
+        let (projector, copy) =
+            self.lens.get_or_insert_with(|| (Projector::new(ctx), Arc::new(drawing.clone())));
+        if !copy.is_same(&drawing) || copy.clock != drawing.clock {
+            *copy = Arc::new(drawing);
+        }
+        let wet = self.wet.as_ref().filter(|_| !self.blind);
+        let busy = wet.is_some() || self.trial.is_some() || ui.input(|i| i.pointer.any_down());
+        let sheet = (self.canvas.size(), self.place);
+        let Some(texture) = projector.show(ui.ctx(), copy, copy.clock, wet, sheet, busy) else {
+            // The first one: what was there stays until it comes.
+            return false;
+        };
+        let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(texture.id(), self.canvas, whole, Color32::WHITE);
+        self.surface = None;
+        true
+    }
+
+    /// Shows these effects in place of those that are there, or no more.
+    pub fn try_on(&mut self, trial: Option<(Subject, Vec<Effect>)>) {
+        if self.trial != trial {
+            self.trial = trial;
+            self.changed();
+        }
     }
 
     fn last_shapes(&self) -> Vec<Shape> {
@@ -1280,21 +1335,30 @@ impl App {
         let taken = |n: &usize| d.layers.iter().any(|l| l.name == format!("Layer {n}"));
         let n = (1..).find(|n| !taken(n)).unwrap_or(1);
         d.active += 1;
-        d.layers.insert(d.active, Layer::new(format!("Layer {n}")));
+        let group = d.layers[d.active - 1].group;
+        d.layers.insert(d.active, Layer { group, ..Layer::new(format!("Layer {n}")) });
         self.redraw_layers();
     }
 
-    /// Follows the slider of the panel, as one step for undo.
-    pub fn fade_layer(&mut self, ui: &Ui, opacity: f32) {
-        if self.drawing.layers[self.drawing.active].opacity != opacity {
-            if !self.fading {
-                self.remember();
-                self.fading = true;
-            }
-            self.drawing.layers[self.drawing.active].opacity = opacity;
-            self.redraw_layers();
+    /// Before each change that a slider makes: all of them are one step for undo.
+    pub fn hold(&mut self) {
+        if !std::mem::replace(&mut self.fading, true) {
+            self.remember();
         }
+    }
+
+    /// The hand may have let go of the slider.
+    pub fn let_go(&mut self, ui: &Ui) {
         self.fading &= ui.input(|i| i.pointer.any_down());
+    }
+
+    /// Opens the arrangement on the line of a knob.
+    pub fn automate(&mut self, ui: &Ui, layer: usize, target: Target) {
+        self.choose_layer(layer);
+        self.arrange.follow(layer, target);
+        if !self.arranges() {
+            self.toggle_arrange(ui);
+        }
     }
 
     /// The part of the plane that the sheet shows.
@@ -1403,7 +1467,7 @@ impl App {
                     self.maker = self.playing.then(|| self.bench.id());
                     self.settle();
                     let layer = &self.drawing.layers[self.drawing.active];
-                    if layer.locked || !layer.visible {
+                    if layer.locked || !self.drawing.shows(layer) {
                         let why = if layer.locked { "locked" } else { "hidden" };
                         self.note = format!("{} is {why}: nothing can be drawn on it.", layer.name);
                         continue;
@@ -1644,10 +1708,13 @@ impl App {
             paper: Some(self.drawing.paper),
         };
         // Before anything is drawn again, for a mark that a knob still turns.
+        let lensed = self.lens.as_ref().is_some_and(|(p, _)| p.has_shown())
+            && (self.trial.is_some() || self.drawing.has_effects());
         let turning = self.tuner.is_some() && ui.input(|i| i.pointer.any_down());
         if self.film.is_none()
             && self.wet.is_none()
             && !turning
+            && !lensed
             && !self.surface.as_ref().is_some_and(|s| s.fits(pixels, &view))
         {
             self.redraw(ui, pixels, view);
@@ -1666,8 +1733,11 @@ impl App {
             ui.painter().image(surface.texture().id(), place, whole, Color32::WHITE);
         }
         if self.film.is_none() {
-            self.show_tuned(ui);
+            if !self.show_lens(ui) {
+                self.show_tuned(ui);
+            }
         } else {
+            self.lens = None;
             self.tuner = None;
         }
         self.show_picked(ui);
@@ -1711,6 +1781,15 @@ impl App {
             ui.painter().galley(corner, galley, Color32::WHITE);
         }
     }
+}
+
+/// The drawing with the effects that are only tried on.
+fn shown(drawing: &Drawing, trial: Option<&(Subject, Vec<Effect>)>) -> Drawing {
+    let mut copy = drawing.clone();
+    if let Some((subject, effects)) = trial {
+        subject.effects_mut(&mut copy).clone_from(effects);
+    }
+    copy
 }
 
 /// What comes after the question whether to save.

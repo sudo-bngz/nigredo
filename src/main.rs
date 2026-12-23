@@ -4,6 +4,7 @@ mod app;
 mod arrange;
 mod bench;
 mod ear;
+mod effects;
 mod export_screen;
 mod files;
 mod icons;

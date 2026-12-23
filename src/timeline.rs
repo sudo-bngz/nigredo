@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::chance::hash;
+use crate::effect::{Effect, Filter};
 use crate::geometry::{Placement, Point};
 use crate::layer::Layer;
 use crate::patch::{Curve, Kind, Knob, Patch};
@@ -172,6 +173,12 @@ pub enum Target {
         nth: u8,
         knob: u8,
     },
+    /// A knob of an effect of the layer, which goes by its number.
+    Effect {
+        id: u32,
+        filter: Filter,
+        knob: u8,
+    },
 }
 
 const fn own(name: &'static str, low: f32, high: f32, rest: f32, curve: Curve) -> Knob {
@@ -200,6 +207,9 @@ impl Target {
             Self::Knob { kind, knob, .. } => {
                 kind.spec().knobs.get(usize::from(*knob)).unwrap_or(&OPACITY)
             }
+            Self::Effect { filter, knob, .. } => {
+                filter.knob(usize::from(*knob)).unwrap_or(&OPACITY)
+            }
         }
     }
 
@@ -209,6 +219,7 @@ impl Target {
             Self::Knob { kind, knob, .. } => {
                 kind.spec().knobs.get(usize::from(*knob)).is_some_and(|k| k.jack)
             }
+            Self::Effect { filter, knob, .. } => filter.knob(usize::from(*knob)).is_some(),
             _ => true,
         }
     }
@@ -274,6 +285,11 @@ pub struct Pose {
 }
 
 impl Pose {
+    /// At its place, with all its gestures.
+    pub fn resting(opacity: f32) -> Self {
+        Self { opacity, shift: (0.0, 0.0), size: 1.0, turn: 0.0, drawn: 1.0, mask: None }
+    }
+
     /// Where its shapes go, on a sheet that has this middle and this size.
     pub fn placement(&self, middle: Point, (w, h): (f32, f32)) -> Option<Placement> {
         let rests = self.shift == (0.0, 0.0) && self.size == 1.0 && self.turn == 0.0;
@@ -345,7 +361,8 @@ impl Layer {
 
     /// Whether its shapes themselves change, and not only its opacity.
     pub fn is_stirred(&self) -> bool {
-        self.lanes.iter().any(|l| l.target != Target::Opacity)
+        let own = |t: &Target| matches!(t, Target::Opacity | Target::Effect { .. });
+        self.lanes.iter().any(|l| !own(&l.target))
     }
 
     pub fn lane(&self, target: Target) -> Option<&Lane> {
@@ -377,6 +394,20 @@ impl Layer {
         clips.insert(at, clip);
         self.clips = Some(clips);
         at
+    }
+
+    /// Its effects as the lines have them at this moment.
+    pub fn effects_at(&self, now: f32) -> Vec<Effect> {
+        let mut list = self.effects.clone();
+        for lane in &self.lanes {
+            if let Target::Effect { id, filter, knob } = lane.target
+                && let Some(e) = list.iter_mut().find(|e| (e.id, e.filter) == (id, filter))
+                && let Some(at) = e.knobs.get_mut(usize::from(knob))
+            {
+                *at = lane.at(now);
+            }
+        }
+        list
     }
 
     /// The knobs that are turned at this moment.
@@ -465,6 +496,12 @@ impl Layer {
         let knob = target.knob();
         match target {
             Target::Opacity => self.opacity,
+            Target::Effect { id, knob: i, .. } => {
+                let found = self.effects.iter().find(|e| e.id == id);
+                found
+                    .and_then(|e| e.knobs.get(usize::from(i)).copied())
+                    .unwrap_or_else(|| knob.position(knob.rest))
+            }
             Target::Knob { kind, nth, knob: i } => {
                 let found = self.marks.iter().rev().find_map(|p| {
                     let patch = p.mark.own_patch();

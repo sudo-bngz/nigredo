@@ -6,7 +6,7 @@ use tiny_skia::Pixmap;
 
 use super::{Error, Options};
 use crate::drawing::{Clock, Drawing};
-use crate::film::{Stage, clear};
+use crate::film::{Stage, assemble, clear};
 use crate::layer::{Layer, Placed, lay};
 use crate::mark::{Mark, Shape};
 use crate::render::{self, View};
@@ -190,7 +190,8 @@ fn replay(
     // What is finished is kept in each layer, unless it goes on moving. A plain
     // first layer needs no plate: it is drawn on the paper.
     let mut ground = blank(view, o)?;
-    let direct = |i: usize| i == 0 && layers[0].is_plain();
+    let filtered = drawing.has_effects();
+    let direct = |i: usize| i == 0 && layers[0].is_plain() && !filtered;
     let mut plates =
         (0..layers.len())
             .map(|i| {
@@ -235,6 +236,17 @@ fn replay(
             let part = p.mark.first(now - begun);
             wet[*layer].extend(part.expand_at(drawing.scene(clock), p.id));
         }
+        if filtered {
+            let places = (0..drawing.layers.len()).filter(|i| drawing.shows(&drawing.layers[*i]));
+            let pictures = plates.iter().flatten().zip(&wet).map(|(plate, wet)| {
+                let mut plate = plate.clone();
+                render::draw(&mut plate, wet, &over);
+                plate
+            });
+            let all = places.zip(pictures).collect();
+            each(frame, &assemble(drawing, ground.clone(), all, view, clock))?;
+            continue;
+        }
         let mut picture = ground.clone();
         for ((layer, plate), wet) in layers.iter().zip(&plates).zip(wet) {
             let rows = 0..o.height as usize;
@@ -253,4 +265,51 @@ fn replay(
         each(frame, &picture)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect::{Effect, Filter};
+    use crate::geometry::pt;
+    use crate::layer::Group;
+    use crate::mark::{Sample, Settings};
+
+    #[test]
+    fn a_replay_ends_on_the_drawing_with_its_effects() {
+        let mut d = Drawing::with_seed(3);
+        for (i, y) in [40.0, 60.0, 80.0].into_iter().enumerate() {
+            if i > 0 {
+                d.layers.push(Layer::new("Next"));
+                d.active = i;
+            }
+            let at = |k: usize| Sample {
+                at: pt(20.0 + 4.0 * k as f32, y + (k as f32 * 0.4).sin() * 20.0),
+                time: k as f32 * 0.02,
+                pressure: Some(0.7),
+                sound: 0.0,
+            };
+            let samples = (0..30).map(at).collect();
+            let settings = Settings { size: 14.0, ..Settings::default() };
+            d.draw(Mark { settings, patch: None, samples, centre: pt(80.0, 60.0) });
+        }
+        d.layers[0].effects = vec![Effect::new(Filter::Ripple)];
+        d.layers[2].group = Some(1);
+        d.layers[1].group = Some(1);
+        let shadow = vec![Effect::new(Filter::Shadow)];
+        d.groups = vec![Group { effects: shadow, opacity: 0.7, ..Group::new(1, "Two") }];
+        d.effects = vec![Effect::new(Filter::Sepia)];
+        let motion = Motion::Replay { seconds: 1.0, rate: 4, hold: 0.0, alive: false };
+        let o = Options { width: 160, height: 120, motion, ..Options::default() };
+        let view = View::sheet(d.paper, 1.0);
+        let mut last = None;
+        play(&d, &view, &o, &mut |_, p| {
+            last = Some(p.clone());
+            Ok(())
+        })
+        .unwrap();
+        let (last, whole) = (last.unwrap(), still(&d, &view, &o).unwrap());
+        let far = last.data().iter().zip(whole.data()).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far <= Some(2), "{far:?}");
+    }
 }

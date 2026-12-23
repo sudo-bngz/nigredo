@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nigredo::effect::{Effect, Filter, number};
 use nigredo::film::Stage;
 use nigredo::geometry::{Bounds, pt};
 use nigredo::patch::PRESETS;
 use nigredo::project::{Cue, Hand, Paper, Project, Stand};
 use nigredo::render::View;
-use nigredo::{Blend, Clock, Drawing, Ink, Layer, Mark, Patch, Sample, Settings, Tool};
+use nigredo::{Blend, Clock, Drawing, Group, Ink, Layer, Mark, Patch, Sample, Settings, Tool};
 
 fn mark(tool: Tool, patch: Option<Arc<Patch>>, y: f32) -> Mark {
     let samples = (0..70)
@@ -205,4 +206,45 @@ fn a_file_keeps_the_times_of_the_layers() {
     let odd = Project::from_text(&odd, None).unwrap().drawing;
     assert_eq!(odd.layers[0].clips.as_ref().unwrap().len(), 1);
     assert_eq!(odd.layers[1].lanes[0].points[1], (1.0, 1.0));
+}
+
+#[test]
+fn groups_and_effects_come_back_and_are_repaired() {
+    let mut p = project();
+    let d = &mut p.drawing;
+    let glow = number(&[], Effect::new(Filter::Bloom).with(&[70.0, 12.0]));
+    let group = Group {
+        id: 4,
+        name: "Sky".into(),
+        visible: false,
+        folded: true,
+        opacity: 0.5,
+        blend: Blend::Screen,
+        effects: vec![glow.clone()],
+    };
+    d.groups = vec![group.clone()];
+    d.effects = vec![Effect { off: true, ..glow.clone() }];
+    d.layers[0].group = Some(4);
+    d.layers[0].effects = vec![glow.clone()];
+    let text = p.to_text(None);
+    let back = Project::from_text(&text, None).unwrap().drawing;
+    assert_eq!(back.groups, [group]);
+    assert_eq!(back.effects, p.drawing.effects);
+    assert_eq!(back.layers[0].effects, [glow]);
+    assert_eq!(back.layers[0].group, Some(4));
+
+    // What a hand may have broken in the file.
+    let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let list = &mut file["layers"][0]["effects"];
+    list[0]["knobs"] = serde_json::json!([9.0]);
+    let twin = list[0].clone();
+    list.as_array_mut().unwrap().push(twin);
+    file["layers"][0]["group"] = 77.into();
+    let back = Project::from_text(&file.to_string(), None).unwrap().drawing;
+    let list = &back.layers[0].effects;
+    assert_ne!(list[0].id, list[1].id);
+    assert_eq!(list[0].knobs.len(), 4);
+    assert_eq!(list[0].knobs[0], 1.0);
+    assert_eq!(back.layers[0].group, None);
+    assert!(back.groups.is_empty());
 }

@@ -226,7 +226,9 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if swatch.on_hover_text("Draw with the other colour (X)").clicked() {
         app.swap_ink();
     }
-    field(ui, "Opacity", 92.0, 84.0, |ui| slider(ui, 84.0, &mut app.settings.opacity, 0.05..=1.0));
+    field(ui, "Opacity", 92.0, 84.0, |ui| {
+        slider(ui, 84.0, &mut app.settings.opacity, 0.05..=1.0);
+    });
     divider(ui);
 
     let current =
@@ -523,11 +525,11 @@ fn affect_options(i: usize, s: &mut Settings, ui: &mut Ui) {
         }
         Affect::Kaleidoscope => count(ui, &mut s.folds, 2, 12),
         Affect::Echo => count(ui, &mut s.echoes, 1, 6),
-        Affect::Displace => slider(ui, 60.0, &mut s.bend, share),
-        Affect::Glitch => slider(ui, 60.0, &mut s.glitch, share),
-        Affect::Gradient => slider(ui, 60.0, &mut s.fade, share),
-        Affect::Switcher => slider(ui, 60.0, &mut s.drift, share),
-        Affect::Sound => slider(ui, 60.0, &mut s.sound, share),
+        Affect::Displace => drop(slider(ui, 60.0, &mut s.bend, share)),
+        Affect::Glitch => drop(slider(ui, 60.0, &mut s.glitch, share)),
+        Affect::Gradient => drop(slider(ui, 60.0, &mut s.fade, share)),
+        Affect::Switcher => drop(slider(ui, 60.0, &mut s.drift, share)),
+        Affect::Sound => drop(slider(ui, 60.0, &mut s.sound, share)),
     }
 }
 
@@ -734,11 +736,18 @@ fn stepper(ui: &mut Ui, value: &mut f32) {
 }
 
 /// Unlike the stock slider, it never takes the keyboard from the shortcuts.
-pub fn slider(ui: &mut Ui, width: f32, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
+pub fn slider(
+    ui: &mut Ui,
+    width: f32,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> Response {
     let (r, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click_and_drag());
     let track = r.x_range().shrink(6.0);
     let (low, high) = (*range.start(), *range.end());
-    if let Some(p) = response.interact_pointer_pos() {
+    // The other button opens a menu, and moves nothing.
+    let menu = ui.input(|i| i.pointer.secondary_down() || i.pointer.secondary_released());
+    if let Some(p) = response.interact_pointer_pos().filter(|_| !menu) {
         let t = ((p.x - track.min) / track.span()).clamp(0.0, 1.0);
         *value = low + (high - low) * t;
     }
@@ -753,6 +762,7 @@ pub fn slider(ui: &mut Ui, width: f32, value: &mut f32, range: std::ops::RangeIn
     let x = track.min + track.span() * ((*value - low) / (high - low)).clamp(0.0, 1.0);
     let knob = if response.dragged() { skin().held } else { skin().handle };
     ui.painter().circle(pos2(x, r.center().y), 6.0, knob, Stroke::new(1.0, skin().edge));
+    response
 }
 
 /// A slider over whole numbers that shows its value.

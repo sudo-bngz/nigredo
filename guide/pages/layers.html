@@ -2,18 +2,28 @@ Layers
 Keep a busy drawing in order: hide, lock, mix and rearrange its parts.
 <h1>Layers</h1>
 <p class="lead">When a drawing gets busy, give each part a layer. You can then hide it, fade it, put it behind the others, or throw it away without touching the rest.</p>
-{{shot:layers|Three layers on a reel. What you draw goes into the one in blue.}}
+{{shot:layers|Two layers in a group, over a third one. What you draw goes into the one in blue.}}
 
 <h2 id="panel">The panel</h2>
 <p>Open it with <b>Layers</b> in the toolbar, or <kbd>cmd</kbd> <kbd>l</kbd> (<kbd>ctrl</kbd> <kbd>l</kbd> on Linux).</p>
 <ul>
 <li>Click a layer to draw on it. The layer at the top of the list lies over the others.</li>
 <li>Drag a layer up or down to change its place.</li>
-<li>Double-click its name to give it another one.</li>
+<li>Double-click it to rename it, or press <kbd>f2</kbd>. In the arrangement, double-click the name of its track.</li>
 <li>The eye hides it. With <kbd>alt</kbd>, it hides all the others instead, and shows them again the second time. Hidden layers are not exported.</li>
 <li>The lock keeps your hand away from it.</li>
 <li>At the top of the panel are its opacity, and how it mixes with what is under it: Multiply, Screen, Overlay, Darken, Lighten or Difference.</li>
 <li>At the bottom: a new layer, a copy, merge with the one under it, and remove.</li>
+</ul>
+<p>The lower half of the panel has the <a href="effects.html">effects</a> of what is chosen. Drag the line between the two halves to give one more room.</p>
+
+<h2 id="groups">Groups</h2>
+<p>Hold <kbd>cmd</kbd> (<kbd>ctrl</kbd> on Linux) and click the layers that go together, or <kbd>shift</kbd> to take all of them up to there. Then press <kbd>cmd</kbd> <kbd>g</kbd>, type a name and <kbd>enter</kbd>.</p>
+<ul>
+<li>Hide, fade, mix, copy or remove a group as if it were one layer. It fades as one picture: what its layers cover stays covered.</li>
+<li>Drag a layer onto a group to put it in, and away from it to take it out.</li>
+<li>The arrow folds the group, to make the list shorter.</li>
+<li><kbd>cmd</kbd> <kbd>shift</kbd> <kbd>g</kbd> ungroups. The layers stay where they are.</li>
 </ul>
 
 <h2 id="erase">Erasing</h2>
@@ -30,4 +40,4 @@ Keep a busy drawing in order: hide, lock, mix and rearrange its parts.
 <li>Copy a layer, set the copy to Multiply or Screen, and fade it until it feels right.</li>
 <li>Draw a rough shape first, trace over it on a new layer, then remove the first one.</li>
 </ul>
-<p>In an SVG, each layer is a group with its name, its opacity and its mode, ready for Inkscape or Illustrator.</p>
+<p>In an SVG, each layer and each group is a group with its name, its opacity and its mode, ready for Inkscape or Illustrator.</p>

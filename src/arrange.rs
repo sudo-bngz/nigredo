@@ -16,11 +16,11 @@ use nigredo::chance::hash;
 use nigredo::patch::Kind;
 use nigredo::timeline::SHORTEST;
 use nigredo::track::Track;
-use nigredo::{Clip, Lane, Target, Transition, Way};
+use nigredo::{Clip, Filter, Lane, Target, Transition, Way};
 
 use crate::app::App;
 use crate::icons::{self, Icon};
-use crate::layers;
+use crate::layers::{self, Named};
 use crate::rack;
 use crate::theme::{self, PRESSED, SCREEN, skin};
 use crate::toolbar::{COMMAND, item, label, menu_frame};
@@ -58,6 +58,15 @@ pub struct Arrange {
     hold: Option<Hold>,
     /// The picture of the music, twenty parts for a second.
     outline: Option<(Arc<Track>, Vec<f32>)>,
+}
+
+impl Arrange {
+    /// Shows the line of a knob.
+    pub fn follow(&mut self, layer: usize, target: Target) {
+        self.lines = true;
+        self.folded.remove(&layer);
+        self.shown.insert(layer, target);
+    }
 }
 
 impl Default for Arrange {
@@ -494,7 +503,7 @@ fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
     let row = row.with_max_y(row.bottom() - 1.0);
     let (side, lane) = row.split_left_right_at_x(row.left() + SIDE);
     let active = i == app.drawing.active;
-    let visible = app.drawing.layers[i].visible;
+    let visible = app.drawing.shows(&app.drawing.layers[i]);
     let p = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
     let table = if active { skin().chosen } else { skin().lane };
     p.rect_filled(lane, 0.0, table);
@@ -1013,6 +1022,9 @@ fn chosen(app: &App, i: usize) -> Target {
         Target::Knob { kind, nth, .. } => {
             layer.lane(*t).is_some() || layer.devices().contains(&(*kind, *nth))
         }
+        Target::Effect { id, filter, .. } => {
+            layer.effects.iter().any(|e| (e.id, e.filter) == (*id, *filter))
+        }
         _ => true,
     };
     let known = app.arrange.shown.get(&i).copied().filter(has);
@@ -1021,7 +1033,7 @@ fn chosen(app: &App, i: usize) -> Target {
 
 fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     let layer = &app.drawing.layers[i];
-    let (visible, name) = (layer.visible, layer.name.clone());
+    let (visible, name) = (app.drawing.shows(layer), layer.name.clone());
     let automated = !layer.lanes.is_empty();
     let ink = layer.marks.last().map(|m| m.mark.settings.ink.on(app.drawing.paper));
     let active = i == app.drawing.active;
@@ -1032,7 +1044,9 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     }
     let title = r.with_max_y(r.top() + FOLDED - 1.0);
     let hit = ui.interact(title, Id::unique("track").with(i), Sense::click());
-    if hit.clicked() {
+    if hit.double_clicked() {
+        app.panel.rename(Named::Layer(i), &name, true);
+    } else if hit.clicked() {
         app.choose_layer(i);
     }
     let middle = title.center().y;
@@ -1057,7 +1071,10 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     let shade = if visible { skin().words } else { skin().dim };
     let words = p.with_clip_rect(title.with_max_x(title.right() - 56.0).intersect(p.clip_rect()));
     let at = pos2(title.left() + 41.0, middle);
-    words.text(at, Align2::LEFT_CENTER, &name, font(12.5), shade);
+    let field = title.with_min_x(at.x - 4.0).with_max_x(title.right() - 56.0);
+    if !layers::name_field(app, ui, Named::Layer(i), true, field) {
+        words.text(at, Align2::LEFT_CENTER, &name, font(12.5), shade);
+    }
 
     let spot = |x: f32| Rect::from_center_size(pos2(title.right() - x, middle), vec2(22.0, 20.0));
     let eye = ui.interact(spot(15.0), Id::unique("track eye").with(i), Sense::click());
@@ -1110,6 +1127,7 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
 fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
     let target = chosen(app, i);
     let devices = app.drawing.layers[i].devices();
+    let effects = app.drawing.layers[i].effects.clone();
     let several = |kind: Kind| devices.iter().filter(|d| d.0 == kind).count() > 1;
     let named = |kind: Kind, nth: u8| {
         let name = kind.spec().name;
@@ -1117,6 +1135,7 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
     };
     let whose = match target {
         Target::Knob { kind, nth, .. } => named(kind, nth),
+        Target::Effect { filter, .. } => filter.spec().name.to_owned(),
         _ => "Layer".to_owned(),
     };
     let lanes: Vec<Target> = app.drawing.layers[i].lanes.iter().map(|l| l.target).collect();
@@ -1126,6 +1145,7 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
     let dot = |some: bool| if some { "\u{2022}" } else { "" };
     let sign = match target {
         Target::Knob { kind, .. } => rack::icon(kind),
+        Target::Effect { .. } => icons::effects,
         _ => icons::layers,
     };
     let menu = field(ui, first, Some(sign), &whose, false, Id::unique("device").with(i));
@@ -1133,7 +1153,7 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let own = Target::OWN.to_vec();
         let has = own.iter().any(|t| lanes.contains(t));
-        let on = Some(!matches!(target, Target::Knob { .. }));
+        let on = Some(!matches!(target, Target::Knob { .. } | Target::Effect { .. }));
         if item(ui, icons::layers, "Layer", dot(has), on).clicked() {
             wish = open(own);
         }
@@ -1146,6 +1166,14 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
                 wish = open(all);
             }
         }
+        for e in &effects {
+            let all = effect_knobs(e.id, e.filter);
+            let has = all.iter().any(|t| lanes.contains(t));
+            let on = matches!(target, Target::Effect { id, .. } if id == e.id);
+            if item(ui, icons::effects, e.filter.spec().name, dot(has), Some(on)).clicked() {
+                wish = open(all);
+            }
+        }
     });
     let lined = lanes.contains(&target);
     let menu = field(ui, second, None, target.knob().name, lined, Id::unique("knob of").with(i));
@@ -1153,6 +1181,7 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let all = match target {
             Target::Knob { kind, nth, .. } => knobs(kind, nth),
+            Target::Effect { id, filter, .. } => effect_knobs(id, filter),
             _ => Target::OWN.to_vec(),
         };
         for t in all {
@@ -1173,6 +1202,11 @@ fn choosers(app: &mut App, ui: &mut Ui, i: usize, first: Rect, second: Rect) {
 fn knobs(kind: Kind, nth: u8) -> Vec<Target> {
     let all = kind.spec().knobs.iter().enumerate().filter(|(_, k)| k.jack);
     all.map(|(k, _)| Target::Knob { kind, nth, knob: k as u8 }).collect()
+}
+
+fn effect_knobs(id: u32, filter: Filter) -> Vec<Target> {
+    let all = 0..=filter.spec().knobs.len();
+    all.map(|k| Target::Effect { id, filter, knob: k as u8 }).collect()
 }
 
 fn show_sound(app: &mut App, ui: &Ui, area: Rect, time: Rect, scale: &Scale) {

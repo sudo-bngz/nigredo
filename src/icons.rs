@@ -549,3 +549,20 @@ pub fn folder(p: &Painter, r: Rect, c: Color32) {
         [(3.0, 5.0), (9.0, 5.0), (11.5, 8.0), (21.0, 8.0), (21.0, 19.5), (3.0, 19.5), (3.0, 5.0)];
     p.line(edge.map(|(x, y)| at(r, x, y)).to_vec(), line);
 }
+
+/// Three knobs that slide.
+pub fn effects(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 14.0, c);
+    for (y, x) in [(6.0, 15.5), (12.0, 8.0), (18.0, 13.0)] {
+        p.line_segment([at(r, 3.5, y), at(r, 20.5, y)], line);
+        p.circle_filled(at(r, x, y), r.width() / 9.0, c);
+    }
+}
+
+/// A pencil.
+pub fn rename(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 15.0, c);
+    let edge = [(4.0, 20.0), (5.0, 15.5), (16.0, 4.5), (19.5, 8.0), (8.5, 19.0), (4.0, 20.0)];
+    p.line(edge.map(|(x, y)| at(r, x, y)).to_vec(), line);
+    p.line_segment([at(r, 13.5, 7.0), at(r, 17.0, 10.5)], line);
+}

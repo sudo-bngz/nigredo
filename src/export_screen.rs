@@ -13,6 +13,7 @@ use image::imageops;
 use nigredo::Drawing;
 use nigredo::export::{self, Area, Compression, Fit, Format, LONGEST_SIDE, Motion, Options};
 use nigredo::geometry::Bounds;
+use nigredo::layer::acts;
 
 use crate::proof::{Proof, Prover, on_screen};
 use crate::sheet::{SHEETS, Sheet};
@@ -361,6 +362,10 @@ impl ExportScreen {
                 Format::Pdf => "Outlines, sharp at any size. For print.",
             },
         );
+        if matches!(o.format, Format::Svg | Format::Pdf) && filters(&self.drawing) {
+            let text = "Outlines have no effects: this file will be without them.";
+            ui.label(RichText::new(text).size(11.5).color(skin().alert));
+        }
         if o.format.is_video() && export::ffmpeg().is_none() {
             let text = "Needs ffmpeg, which was not found: brew install ffmpeg";
             ui.label(RichText::new(text).size(11.5).color(skin().alert));
@@ -747,6 +752,12 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.separator();
     ui.label(RichText::new(text).size(14.0).color(skin().text));
+}
+
+/// Whether some effect that shows would be lost in outlines.
+fn filters(d: &Drawing) -> bool {
+    acts(&d.effects)
+        || d.visible().any(|l| acts(&l.effects) || d.group_of(l).is_some_and(|g| acts(&g.effects)))
 }
 
 fn hint(ui: &mut Ui, text: &str) {

@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tiny_skia::{BlendMode, Pixmap, PixmapMut, PixmapPaint, PixmapRef, Transform};
 
+use crate::effect::Effect;
 use crate::mark::{Ink, Mark};
 use crate::raster;
 use crate::timeline::{Clip, Lane};
@@ -83,6 +84,51 @@ pub struct Layer {
     pub clips: Option<Vec<Clip>>,
     /// What moves in it as the film goes.
     pub lanes: Vec<Lane>,
+    /// What is done to it once it is drawn, in this order.
+    pub effects: Vec<Effect>,
+    /// The number of its group.
+    pub group: Option<u32>,
+}
+
+/// Layers that go together. They are always beside each other.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: u32,
+    pub name: String,
+    pub visible: bool,
+    /// Shows one row in the panel instead of all its layers.
+    #[serde(default)]
+    pub folded: bool,
+    pub opacity: f32,
+    #[serde(default)]
+    pub blend: Blend,
+    /// What is done to all its layers together.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
+}
+
+impl Group {
+    pub fn new(id: u32, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            visible: true,
+            folded: false,
+            opacity: 1.0,
+            blend: Blend::Normal,
+            effects: Vec::new(),
+        }
+    }
+
+    /// Whether its layers can be laid one by one, as if it were not there.
+    pub fn is_plain(&self) -> bool {
+        self.opacity >= 1.0 && self.blend == Blend::Normal && !acts(&self.effects)
+    }
+}
+
+/// Whether any of these does something.
+pub fn acts(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| !e.off)
 }
 
 impl Layer {
@@ -96,6 +142,8 @@ impl Layer {
             marks: Vec::new(),
             clips: None,
             lanes: Vec::new(),
+            effects: Vec::new(),
+            group: None,
         }
     }
 
@@ -107,7 +155,7 @@ impl Layer {
 
     /// Whether drawing its marks straight on what is under it gives the same.
     pub fn is_plain(&self) -> bool {
-        self.opacity >= 1.0 && self.blend == Blend::Normal
+        self.opacity >= 1.0 && self.blend == Blend::Normal && !acts(&self.effects)
     }
 }
 
