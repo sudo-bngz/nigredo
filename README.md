@@ -77,6 +77,8 @@ strip below shows the options of whatever is active.
 | `cmd`/`ctrl` `o` | open |
 | `cmd`/`ctrl` `n` | clear |
 | `cmd`/`ctrl` `z` | undo, and with `shift` redo |
+| `cmd`/`ctrl` `k` | keep this version |
+| `cmd`/`ctrl` `shift` `h` | history |
 | `cmd`/`ctrl` `l` | layers |
 | `cmd`/`ctrl` `shift` `n` | new layer |
 | `cmd`/`ctrl` `g` | group the chosen layers, and `shift` to ungroup |
@@ -117,6 +119,15 @@ their order, double-click a name to change it. `cmd`/`ctrl` or `shift` click cho
 and `cmd`/`ctrl` `g` groups them: a group hides, fades and moves as one. Drawing with the background color
 erases the layer you are on, and shows what is under it. In an SVG they are groups
 with their names.
+
+### History
+
+![The history, with two versions and a step shown on the sheet](docs/history.png)
+
+Every step has its name. Hold the pointer over one to see the drawing as it was,
+click to go there, or drag the slider to travel through them. **Keep this version**
+gives the drawing of now a name and saves it in the file, to come back to it another
+day.
 
 ### Effects
 

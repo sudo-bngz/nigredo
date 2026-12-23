@@ -22,10 +22,12 @@ use crate::ear::Ear;
 use crate::effects::Subject;
 use crate::export_screen::{ExportScreen, Habits, Outcome};
 use crate::files::{Files, Print};
-use crate::layers::{self, History, Moment, Panel};
+use crate::history::{Done, History, Moment};
+use crate::icons::{self, Icon};
+use crate::layers::{self, Panel};
 use crate::music::{Music, OUTLINE};
 use crate::projector::Projector;
-use crate::rack::{Follows, Live, Rack, Tabs, Wish};
+use crate::rack::{self, Follows, Live, Rack, Tabs, Wish};
 use crate::sheet::{self, Sheet};
 use crate::surface::{Plates, Surface};
 use crate::theme::{self, PRESSED, skin};
@@ -55,12 +57,29 @@ tab          hide the toolbar
 h            this help
 
 cmd/ctrl z   undo, and shift to redo (cables in the rack)
+cmd/ctrl k   keep this version, and shift h for the history
 alt click    pick a mark and its patch
 cmd/ctrl 1   first patch, 2 for the second...
 cmd/ctrl l   layers and effects, and shift n for a new layer
 cmd/ctrl g   group the chosen layers, and shift to ungroup
 f2           rename the layer or the group
 cmd/ctrl t   arrangement: space plays, cmd d copies, cmd e splits";
+
+/// What the sheet shows for a moment instead of the drawing.
+pub enum Trial {
+    Effects(Subject, Vec<Effect>),
+    Moment(Moment),
+}
+
+impl PartialEq for Trial {
+    fn eq(&self, o: &Self) -> bool {
+        match (self, o) {
+            (Self::Effects(a, x), Self::Effects(b, y)) => a == b && x == y,
+            (Self::Moment(a), Self::Moment(b)) => Arc::ptr_eq(&a.drawing, &b.drawing),
+            _ => false,
+        }
+    }
+}
 
 /// What plays on the sheet.
 pub struct Film {
@@ -88,7 +107,7 @@ pub struct App {
     surface: Option<Surface>,
     plates: Plates,
     pub panel: Panel,
-    history: History,
+    pub history: History,
     pub files: Files,
     /// What the person has to answer first.
     question: Option<Question>,
@@ -148,7 +167,7 @@ pub struct App {
     /// Draws the sheet when there are effects on it, and the drawing it has.
     lens: Option<(Projector, Arc<Drawing>)>,
     /// Effects that are only tried on, while the pointer is over their names.
-    trial: Option<(Subject, Vec<Effect>)>,
+    trial: Option<Trial>,
     /// The last mark is still wet, and follows the patch.
     pending: bool,
     /// The film: `None` while the sheet is still.
@@ -241,6 +260,7 @@ impl App {
         let d = &self.drawing;
         let (tempo, bars) = (self.music.tempo, self.music.bars);
         Print {
+            versions: self.files.versions().iter().filter(|v| v.kept).cloned().collect(),
             layers: d.layers.clone(),
             groups: d.groups.clone(),
             effects: d.effects.clone(),
@@ -288,6 +308,7 @@ impl App {
                 at: self.bench.at(),
                 playing: self.playing,
             },
+            versions: self.files.versions().to_vec(),
         }
     }
 
@@ -370,7 +391,8 @@ impl App {
         self.wet = None;
         self.pending = false;
         self.rack_open = false;
-        self.history = History::default();
+        self.history = History::from("Opened");
+        self.files.put_versions(project.versions);
         self.note.clear();
         self.length = project.drawing.clock.length;
         self.drawing = project.drawing;
@@ -410,9 +432,9 @@ impl App {
         let both = Modifiers::COMMAND | Modifiers::SHIFT;
         if ui.input_mut(|i| i.consume_key(both, Key::N)) && self.wet.is_none() {
             self.settle();
-            self.remember();
+            self.remember_on(icons::plus, "New layer", "");
             self.add_layer();
-            self.panel.open = true;
+            (self.panel.open, self.panel.history) = (true, false);
         }
         if ui.input_mut(|i| i.consume_key(both, Key::S)) {
             self.save(true);
@@ -423,7 +445,8 @@ impl App {
             self.go_to(ui.ctx(), Next::Ask);
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
-            self.panel.open = !self.panel.open;
+            let shown = self.panel.open && !self.panel.history;
+            (self.panel.open, self.panel.history) = (!shown, false);
         }
         if self.wet.is_none() {
             layers::keys(self, ui);
@@ -1038,9 +1061,10 @@ impl App {
         if followers.is_empty() {
             return;
         }
-        if !wet && self.tuner.is_none() {
+        if !wet {
             // The marks may have had patches of their own until now.
-            self.remember();
+            let on = self.drawing.layers[followers[0].0].name.clone();
+            self.hold(icons::cables, "Patch", &on);
         }
         for (l, i) in followers {
             let mark = &mut self.drawing.layers[l].marks[i].mark;
@@ -1120,7 +1144,7 @@ impl App {
     }
 
     /// Shows these effects in place of those that are there, or no more.
-    pub fn try_on(&mut self, trial: Option<(Subject, Vec<Effect>)>) {
+    pub fn try_on(&mut self, trial: Option<Trial>) {
         if self.trial != trial {
             self.trial = trial;
             self.changed();
@@ -1262,7 +1286,12 @@ impl App {
                 *c = colour;
                 self.colour = colour;
             }
-            Ink::Paper => self.drawing.paper = colour,
+            Ink::Paper => {
+                if self.drawing.paper != colour {
+                    self.hold(icons::sheet, "Background", "");
+                    self.drawing.paper = colour;
+                }
+            }
         }
         self.changed();
     }
@@ -1295,21 +1324,42 @@ impl App {
         }
     }
 
-    /// Keeps the drawing as it is now, for undo.
-    pub fn remember(&mut self) {
-        self.history.keep(Moment::of(&self.drawing, self.files.which()));
+    /// Before a change to the layer being drawn on: keeps the drawing as it is now.
+    pub fn remember(&mut self, icon: Icon, text: impl Into<String>) {
+        let on = self.drawing.layers[self.drawing.active].name.clone();
+        self.remember_on(icon, text, &on);
+    }
+
+    /// The same when the change is to something else.
+    pub fn remember_on(&mut self, icon: Icon, text: impl Into<String>, on: &str) {
+        let done = Done { icon, text: text.into(), on: on.to_owned() };
+        let now = Moment::of(&self.drawing, self.files.which());
+        if let Some((count, last)) = self.history.keep(now, done) {
+            self.files.set_aside(count, last.drawing);
+        }
     }
 
     fn undo(&mut self, back: bool) {
+        if let Some(i) = self.history.beside(back) {
+            self.travel(i);
+        }
+    }
+
+    /// Goes to a step of the history.
+    pub fn travel(&mut self, to: usize) {
         if self.wet.is_some() {
             return;
         }
-        if let Some(then) = self.history.step(back, Moment::of(&self.drawing, self.files.which())) {
-            self.pending = false;
-            let which = then.put(&mut self.drawing);
-            self.files.back_to(which);
-            self.redraw_layers();
+        if let Some(then) = self.history.go(to, Moment::of(&self.drawing, self.files.which())) {
+            self.put(&then);
         }
+    }
+
+    /// Takes the drawing as it was.
+    pub fn put(&mut self, then: &Moment) {
+        let which = then.put(&mut self.drawing);
+        self.files.back_to(which);
+        self.redraw_layers();
     }
 
     /// Something changed in the layers: they are laid again on the sheet.
@@ -1341,15 +1391,10 @@ impl App {
     }
 
     /// Before each change that a slider makes: all of them are one step for undo.
-    pub fn hold(&mut self) {
+    pub fn hold(&mut self, icon: Icon, text: &str, on: &str) {
         if !std::mem::replace(&mut self.fading, true) {
-            self.remember();
+            self.remember_on(icon, text, on);
         }
-    }
-
-    /// The hand may have let go of the slider.
-    pub fn let_go(&mut self, ui: &Ui) {
-        self.fading &= ui.input(|i| i.pointer.any_down());
     }
 
     /// Opens the arrangement on the line of a knob.
@@ -1367,7 +1412,7 @@ impl App {
     }
 
     pub fn reroll(&mut self) {
-        self.remember();
+        self.remember_on(icons::die, "Reroll", "");
         self.drawing.reroll();
         self.surface = None;
         self.changed();
@@ -1386,7 +1431,7 @@ impl App {
 
     fn new_sheet(&mut self) {
         if !self.drawing.is_empty() {
-            self.remember();
+            self.remember_on(icons::clear, "New sheet", "");
             // The file keeps the drawing that was there, which undo brings back.
             self.files.begin();
         }
@@ -1556,7 +1601,14 @@ impl App {
         let Some(mark) = self.wet.take() else {
             return;
         };
-        self.remember();
+        let (icon, text) = if mark.patch.is_some() {
+            let name = self.bench.names().swap_remove(self.bench.at());
+            (icons::cables as Icon, name)
+        } else {
+            let kind = mark.settings.tool.kind();
+            (rack::icon(kind), kind.spec().name.to_owned())
+        };
+        self.remember(icon, text);
         self.drawing.draw(mark);
         let layer = &mut self.drawing.layers[self.drawing.active];
         if let Some(last) = layer.marks.last_mut() {
@@ -1764,7 +1816,11 @@ impl App {
         }
         if self.panel.open {
             layers::show(self, ui, self.free(table));
+        } else {
+            self.try_on(None);
         }
+        // The hand may have let go of what it was turning.
+        self.fading &= ui.input(|i| i.pointer.any_down());
         if self.bar {
             self.bar_height = toolbar::show(self, ui, table);
         }
@@ -1783,10 +1839,13 @@ impl App {
     }
 }
 
-/// The drawing with the effects that are only tried on.
-fn shown(drawing: &Drawing, trial: Option<&(Subject, Vec<Effect>)>) -> Drawing {
-    let mut copy = drawing.clone();
-    if let Some((subject, effects)) = trial {
+/// The drawing, or what is tried on in its place.
+fn shown(drawing: &Drawing, trial: Option<&Trial>) -> Drawing {
+    let mut copy = match trial {
+        Some(Trial::Moment(then)) => then.over(drawing),
+        _ => drawing.clone(),
+    };
+    if let Some(Trial::Effects(subject, effects)) = trial {
         subject.effects_mut(&mut copy).clone_from(effects);
     }
     copy

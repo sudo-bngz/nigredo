@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nigredo::project::{EXTENSION, Project, Stand, replace};
+use nigredo::project::{EXTENSION, Project, Stand, Version, replace};
 use nigredo::track::Track;
-use nigredo::{Colour, Effect, Group, Layer};
+use nigredo::{Colour, Drawing, Effect, Group, Layer};
 
 use crate::sheet::Sheet;
 use crate::surface::same;
@@ -16,11 +16,14 @@ use crate::surface::same;
 /// How often the drawing is kept aside, when it changes.
 const PACE: Duration = Duration::from_secs(10);
 const RECENT: usize = 8;
+/// How many versions that nobody asked for are kept.
+const ASIDE: usize = 3;
 
 /// What a file would hold, as far as the question "save it?" goes. The marks are
 /// shared with the drawing, so this costs little to keep and to compare.
 #[derive(Clone)]
 pub struct Print {
+    pub versions: Vec<Version>,
     pub layers: Vec<Layer>,
     pub groups: Vec<Group>,
     pub effects: Vec<Effect>,
@@ -42,6 +45,7 @@ impl PartialEq for Print {
             a.name == b.name && look(a) == look(b) && time && same(&a.marks, &b.marks)
         };
         (self.seed, self.paper, self.sheet, self.beat) == (o.seed, o.paper, o.sheet, o.beat)
+            && self.versions == o.versions
             && self.patches == o.patches
             && self.groups == o.groups
             && self.effects == o.effects
@@ -53,9 +57,11 @@ impl PartialEq for Print {
 
 /// One drawing of this session. Clearing the sheet begins another, and undo can
 /// go back to the first: each keeps its own file.
+#[derive(Default)]
 struct Doc {
     path: Option<PathBuf>,
     saved: Option<Print>,
+    versions: Vec<Version>,
 }
 
 pub struct Files {
@@ -78,7 +84,7 @@ impl Files {
         let home = dirs::data_dir().map(|d| d.join("nigredo"));
         let recent = home.as_ref().and_then(|h| std::fs::read(h.join("recent.json")).ok());
         Self {
-            docs: vec![Doc { path: None, saved: None }],
+            docs: vec![Doc::default()],
             now: 0,
             recent: recent.and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default(),
             lock: home.as_ref().and_then(|h| own_lock(h)),
@@ -98,24 +104,70 @@ impl Files {
         self.now = which.min(self.docs.len() - 1);
     }
 
+    /// From the oldest.
+    pub fn versions(&self) -> &[Version] {
+        &self.docs[self.now].versions
+    }
+
+    pub fn put_versions(&mut self, versions: Vec<Version>) {
+        self.docs[self.now].versions = versions;
+    }
+
+    /// Returns its place.
+    pub fn keep_version(&mut self, drawing: Arc<Drawing>) -> usize {
+        let all = &mut self.docs[self.now].versions;
+        let taken = |n: &usize| all.iter().any(|v| v.name == format!("Version {n}"));
+        let n = (1..).find(|n| !taken(n)).unwrap_or(1);
+        all.push(Version { name: format!("Version {n}"), time: seconds(), kept: true, drawing });
+        all.len() - 1
+    }
+
+    /// Sets aside the end of steps that others take the place of.
+    pub fn set_aside(&mut self, steps: usize, drawing: Arc<Drawing>) {
+        let all = &mut self.docs[self.now].versions;
+        let name = format!("Set aside, {steps} steps");
+        all.push(Version { name, time: seconds(), kept: false, drawing });
+        if all.iter().filter(|v| !v.kept).count() > ASIDE
+            && let Some(k) = all.iter().position(|v| !v.kept)
+        {
+            all.remove(k);
+        }
+    }
+
+    pub fn rename_version(&mut self, k: usize, name: String) {
+        if let Some(v) = self.docs[self.now].versions.get_mut(k) {
+            (v.name, v.kept) = (name, true);
+        }
+    }
+
+    pub fn remove_version(&mut self, k: usize) {
+        let all = &mut self.docs[self.now].versions;
+        if k < all.len() {
+            all.remove(k);
+        }
+    }
+
     /// Begins a drawing that has no file yet.
     pub fn begin(&mut self) {
-        let fresh = self.docs[self.now].path.is_none() && self.docs[self.now].saved.is_none();
+        let doc = &self.docs[self.now];
+        let fresh = doc.path.is_none() && doc.saved.is_none() && doc.versions.is_empty();
         if !fresh {
-            self.docs.push(Doc { path: None, saved: None });
+            self.docs.push(Doc::default());
             self.now = self.docs.len() - 1;
         }
     }
 
     /// Takes a drawing that was just read from this file.
     pub fn opened(&mut self, path: Option<PathBuf>, print: Option<Print>) {
-        self.docs = vec![Doc { path, saved: print }];
+        let versions = std::mem::take(&mut self.docs[self.now].versions);
+        self.docs = vec![Doc { path, saved: print, versions }];
         self.now = 0;
         self.remember();
     }
 
     pub fn saved(&mut self, path: PathBuf, print: Print) {
-        self.docs[self.now] = Doc { path: Some(path), saved: Some(print) };
+        let doc = &mut self.docs[self.now];
+        (doc.path, doc.saved) = (Some(path), Some(print));
         self.remember();
         self.forget_aside();
     }
@@ -133,7 +185,7 @@ impl Files {
     pub fn is_changed(&self, now: &Print) -> bool {
         match &self.docs[self.now].saved {
             Some(saved) => saved != now,
-            None => now.layers.iter().any(|l| !l.marks.is_empty()),
+            None => now.layers.iter().any(|l| !l.marks.is_empty()) || !now.versions.is_empty(),
         }
     }
 
@@ -248,6 +300,11 @@ impl Drop for Files {
             Self::discard(&lock.with_extension(EXTENSION));
         }
     }
+}
+
+/// Now, in seconds since 1970.
+pub fn seconds() -> u64 {
+    std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
 }
 
 fn own_lock(home: &Path) -> Option<(File, PathBuf)> {

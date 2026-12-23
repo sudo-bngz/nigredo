@@ -18,7 +18,7 @@ use nigredo::render::{View, paper};
 use nigredo::{Blend, Clock, Drawing, Ink, Layer, Mark, Sample, Settings, Target};
 use tiny_skia::Pixmap;
 
-use crate::app::App;
+use crate::app::{App, Trial};
 use crate::icons;
 use crate::rack::reading;
 use crate::theme::{PRESSED, skin};
@@ -52,7 +52,7 @@ impl Subject {
         }
     }
 
-    fn name(self, d: &Drawing) -> String {
+    pub fn name(self, d: &Drawing) -> String {
         match self {
             Self::Layer => d.layers[d.active].name.clone(),
             Self::Group(id) => d.group(id).map(|g| g.name.clone()).unwrap_or_default(),
@@ -147,7 +147,7 @@ pub fn show(app: &mut App, ui: &mut Ui, area: Rect) {
         let name = eframe::egui::Label::new(name).truncate();
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(name));
     });
-    app.try_on(trial);
+    app.try_on(trial.map(|(subject, list)| Trial::Effects(subject, list)));
 
     let list = area.with_min_y(area.top() + HEAD).shrink2(vec2(1.0, 0.0));
     let mut list = ui.new_child(UiBuilder::new().max_rect(list).id_salt("cards"));
@@ -173,7 +173,7 @@ fn owner(app: &App, subject: Subject) -> (u32, usize) {
     }
 }
 
-fn push(ui: &mut Ui, text: &str) -> Response {
+pub fn push(ui: &mut Ui, text: &str) -> Response {
     let font = FontId::proportional(11.5);
     let words = ui.painter().layout_no_wrap(text.into(), font, skin().text);
     let size = vec2(words.size().x + 16.0, 20.0);
@@ -359,7 +359,7 @@ fn knob(app: &mut App, ui: &mut Ui, subject: Subject, i: usize, e: &Effect, k: u
     let end = pos2(r.right() - 10.0, r.center().y);
     ui.painter().text(end, Align2::RIGHT_CENTER, value, font, skin().faint);
     if e.knobs.get(k).is_some_and(|old| (old - at).abs() > 1e-6) {
-        app.hold();
+        app.hold(icons::effects, e.filter.spec().name, &subject.name(&app.drawing));
         if let Some(e) = subject.effects_mut(&mut app.drawing).get_mut(i)
             && let Some(old) = e.knobs.get_mut(k)
         {
@@ -413,7 +413,7 @@ pub fn menu(app: &mut App, ui: &mut Ui) {
     }
     let copied = app.panel.effects.copied.clone();
     if !copied.is_empty() && item(ui, icons::effects, "Paste effects", "", None).clicked() {
-        app.remember();
+        app.remember_on(icons::effects, "Paste effects", &subject.name(&app.drawing));
         add(subject.effects_mut(&mut app.drawing), copied);
         app.changed();
     }
@@ -451,7 +451,16 @@ fn wished(list: &[Effect], wish: &Wish) -> Vec<Effect> {
 }
 
 fn grant(app: &mut App, subject: Subject, wish: Wish) {
-    app.remember();
+    let name = |i: usize| subject.effects(&app.drawing)[i].filter.spec().name;
+    let text = match wish {
+        Wish::Add(f) => format!("Add {}", f.spec().name),
+        Wish::Look(i, _) => format!("Look {}", LOOKS[i].name),
+        Wish::Toggle(i) => format!("{} on or off", name(i)),
+        Wish::Remove(i) => format!("Remove {}", name(i)),
+        Wish::Carry(from, _) => format!("Move {}", name(from)),
+        Wish::Clear => "Remove effects".to_owned(),
+    };
+    app.remember_on(icons::effects, text, &subject.name(&app.drawing));
     app.try_on(None);
     let list = wished(subject.effects(&app.drawing), &wish);
     if subject == Subject::Layer {

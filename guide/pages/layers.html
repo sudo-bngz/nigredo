@@ -29,8 +29,19 @@ Keep a busy drawing in order: hide, lock, mix and rearrange its parts.
 <h2 id="erase">Erasing</h2>
 <p>Drawing with the background color <kbd>x</kbd> only erases the layer you are on. What lies under it shows through.</p>
 
-<h2 id="undo">Undo</h2>
+<h2 id="undo">Undo and history</h2>
 <p><kbd>cmd</kbd> <kbd>z</kbd> goes back one step, for marks and for layers, and <kbd>cmd</kbd> <kbd>shift</kbd> <kbd>z</kbd> forward again. While the rack is open, <kbd>cmd</kbd> <kbd>z</kbd> is for its cables.</p>
+<p><b>History</b>, beside <b>Layers</b> at the top of the panel, has all the steps with their names, the latest first. <kbd>cmd</kbd> <kbd>shift</kbd> <kbd>h</kbd> opens it.</p>
+{{shot:history|The pointer is over a step, and the sheet shows it}}
+<ul>
+<li>Hold the pointer over a step to see the drawing as it was, and click to go there. Drag the slider to travel through all of them.</li>
+<li>The same step many times in a row takes one line. Its arrow shows them all.</li>
+<li>If you go back and draw, the steps that came after give way. From three steps on, their end is set aside under <b>Versions</b>, until you close the drawing.</li>
+</ul>
+
+<h2 id="versions">Versions</h2>
+<p>Before a big change, press <b>Keep this version</b> or <kbd>cmd</kbd> <kbd>k</kbd>, and give it a name. Steps are forgotten when you close the drawing, but versions are saved in its file. Click one to go back to it: that is a step too, so you can undo it.</p>
+<p>Steps and versions hold the layers, the groups, the effects, the clips, the marks and the background. The format of the sheet, the music and the length of the loop stay as they are.</p>
 
 <h2 id="ways">Ways to use them</h2>
 <ul>

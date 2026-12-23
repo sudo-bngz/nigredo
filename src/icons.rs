@@ -566,3 +566,22 @@ pub fn rename(p: &Painter, r: Rect, c: Color32) {
     p.line(edge.map(|(x, y)| at(r, x, y)).to_vec(), line);
     p.line_segment([at(r, 13.5, 7.0), at(r, 17.0, 10.5)], line);
 }
+
+/// A ribbon between the pages.
+pub fn bookmark(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 12.0, c);
+    let edge = [(6.0, 3.5), (18.0, 3.5), (18.0, 20.5), (12.0, 15.0), (6.0, 20.5), (6.0, 3.5)];
+    p.line(edge.map(|(x, y)| at(r, x, y)).to_vec(), line);
+}
+
+/// An arrow that turns back.
+pub fn back(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 12.0, c);
+    let turn = (0..=16).map(|i| {
+        let a = (-0.5 + i as f32 / 16.0) * std::f32::consts::PI;
+        at(r, 14.0 + a.cos() * 6.0, 13.0 + a.sin() * 6.0)
+    });
+    let edge = std::iter::once(at(r, 4.0, 7.0)).chain(turn).chain([at(r, 7.0, 19.0)]);
+    p.line(edge.collect(), line);
+    p.line([(8.0, 3.0), (4.0, 7.0), (8.0, 11.0)].map(|(x, y)| at(r, x, y)).to_vec(), line);
+}

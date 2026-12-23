@@ -32,6 +32,26 @@ pub struct Project {
     pub sheet: Option<Paper>,
     pub cue: Option<Cue>,
     pub hand: Hand,
+    /// From the oldest.
+    pub versions: Vec<Version>,
+}
+
+/// The drawing as it was once, under a name.
+#[derive(Clone, Debug)]
+pub struct Version {
+    pub name: String,
+    /// In seconds since 1970.
+    pub time: u64,
+    /// Someone asked for it. The others are not saved.
+    pub kept: bool,
+    pub drawing: Arc<Drawing>,
+}
+
+impl PartialEq for Version {
+    /// A version never changes, so its address tells it from the others.
+    fn eq(&self, o: &Self) -> bool {
+        self.name == o.name && self.kept == o.kept && Arc::ptr_eq(&self.drawing, &o.drawing)
+    }
 }
 
 /// The format of the sheet.
@@ -113,6 +133,27 @@ struct File {
     music: Option<FileCue>,
     #[serde(default)]
     hand: Option<FileHand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<FileVersion>,
+    /// The marks that only versions have.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    former: Vec<FileMark>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileVersion {
+    name: String,
+    #[serde(default)]
+    time: u64,
+    seed: u64,
+    paper: Colour,
+    #[serde(default)]
+    active: usize,
+    layers: Vec<FileLayer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    effects: Vec<Effect>,
 }
 
 fn usual_length() -> f32 {
@@ -138,7 +179,12 @@ struct FileLayer {
     opacity: f32,
     #[serde(default)]
     blend: Blend,
+    #[serde(default)]
     marks: Vec<FileMark>,
+    /// In a version, the places of its marks: among those of the drawing, from the
+    /// lowest layer, then among the former ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared: Vec<usize>,
     /// When it is in the film, or nothing for all the time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clips: Option<Vec<Clip>>,
@@ -225,18 +271,41 @@ impl Project {
             .layers
             .iter()
             .map(|l| FileLayer {
-                name: l.name.clone(),
-                visible: l.visible,
-                locked: l.locked,
-                opacity: l.opacity,
-                blend: l.blend,
                 marks: l.marks.iter().map(|p| write_mark(p, &mut shelf)).collect(),
-                clips: l.clips.clone(),
-                lanes: l.lanes.clone(),
-                effects: l.effects.clone(),
-                group: l.group,
+                ..write_layer(l)
             })
             .collect();
+        // Versions have most of their marks in common.
+        let key = |p: &Placed| (Arc::as_ptr(&p.mark), p.id, p.maker);
+        let mut places: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+        for (i, p) in d.placed().enumerate() {
+            places.entry(key(p)).or_insert(i);
+        }
+        let (mut former, count) = (Vec::new(), d.placed().count());
+        let mut versions = Vec::new();
+        for v in self.versions.iter().filter(|v| v.kept) {
+            let mut layers = Vec::new();
+            for l in &v.drawing.layers {
+                let mut shared = Vec::with_capacity(l.marks.len());
+                for p in &l.marks {
+                    shared.push(*places.entry(key(p)).or_insert_with(|| {
+                        former.push(write_mark(p, &mut shelf));
+                        count + former.len() - 1
+                    }));
+                }
+                layers.push(FileLayer { shared, ..write_layer(l) });
+            }
+            versions.push(FileVersion {
+                name: v.name.clone(),
+                time: v.time,
+                seed: v.drawing.seed,
+                paper: v.drawing.paper,
+                active: v.drawing.active,
+                layers,
+                groups: v.drawing.groups.clone(),
+                effects: v.drawing.effects.clone(),
+            });
+        }
         let hand = FileHand {
             settings: self.hand.settings,
             colour: self.hand.colour,
@@ -269,6 +338,8 @@ impl Project {
             length: d.clock.length,
             music,
             hand: Some(hand),
+            versions,
+            former,
         };
         serde_json::to_string(&file).unwrap_or_default()
     }
@@ -288,26 +359,30 @@ impl Project {
         let patches: Vec<Arc<Patch>> =
             file.patches.into_iter().map(|p| Arc::new(p.repaired())).collect();
         let patch = |i: Option<usize>| i.and_then(|i| patches.get(i)).cloned();
-        let mut layers: Vec<Layer> = file
-            .layers
-            .into_iter()
-            .map(|l| Layer {
-                name: l.name,
-                visible: l.visible,
-                locked: l.locked,
-                opacity: within(l.opacity, 0.0, 1.0, 1.0),
-                blend: l.blend,
-                marks: l.marks.into_iter().map(|m| read_mark(m, &patch)).collect(),
-                clips: l.clips,
-                lanes: l.lanes,
-                effects: repaired_effects(l.effects),
-                group: l.group,
-            })
-            .collect();
-        layers.iter_mut().for_each(Layer::repair_time);
-        if layers.is_empty() {
-            layers.push(Layer::new("Layer 1"));
+        let layers: Vec<Layer> =
+            file.layers.into_iter().map(|l| read_layer(l, &patch, &[])).collect();
+        let mut marks: Vec<Placed> = layers.iter().flat_map(|l| l.marks.iter().cloned()).collect();
+        if !file.versions.is_empty() {
+            marks.extend(file.former.into_iter().map(|m| read_mark(m, &patch)));
         }
+        let clock = Clock { now: 0.0, length: within(file.length, 0.5, 36_000.0, usual_length()) };
+        let version = |v: FileVersion| {
+            let layers = v.layers.into_iter().map(|l| read_layer(l, &patch, &marks)).collect();
+            let still = Drawing {
+                seed: v.seed,
+                paper: v.paper,
+                active: v.active,
+                layers,
+                groups: v.groups,
+                effects: v.effects,
+                clock,
+                excerpt: None,
+                plays: false,
+            };
+            let drawing = Arc::new(repaired_drawing(still));
+            Version { name: v.name, time: v.time, kept: true, drawing }
+        };
+        let versions = file.versions.into_iter().map(version).collect();
         let [x0, y0, x1, y1] = file.place.map(|v| within(v, -1e6, 1e6, 0.0));
         let place = if x1 - x0 >= 1.0 && y1 - y0 >= 1.0 {
             Bounds { x0, y0, x1, y1 }
@@ -353,25 +428,18 @@ impl Project {
                 playing: h.playing,
             }
         });
-        let mut seen = std::collections::HashSet::new();
-        let groups = file.groups.into_iter().filter(|g| seen.insert(g.id)).map(|g| Group {
-            opacity: within(g.opacity, 0.0, 1.0, 1.0),
-            effects: repaired_effects(g.effects),
-            ..g
-        });
-        let mut drawing = Drawing {
-            groups: groups.collect(),
-            effects: repaired_effects(file.effects),
+        let drawing = repaired_drawing(Drawing {
+            groups: file.groups,
+            effects: file.effects,
             seed: file.seed,
             paper: file.paper,
-            active: file.active.min(layers.len() - 1),
+            active: file.active,
             layers,
-            clock: Clock { now: 0.0, length: within(file.length, 0.5, 36_000.0, usual_length()) },
+            clock,
             excerpt: None,
             plays: false,
-        };
-        drawing.tidy_groups();
-        Ok(Self { drawing, place, sheet, cue, hand })
+        });
+        Ok(Self { drawing, place, sheet, cue, hand, versions })
     }
 
     /// Writes the file. An older one is only replaced once this one is complete.
@@ -470,6 +538,67 @@ fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) 
     };
     // Leaves room for the marks to come.
     Placed { id: m.id.min(usize::MAX / 2), maker: m.maker, mark: Arc::new(mark) }
+}
+
+/// A layer without its marks.
+fn write_layer(l: &Layer) -> FileLayer {
+    FileLayer {
+        name: l.name.clone(),
+        visible: l.visible,
+        locked: l.locked,
+        opacity: l.opacity,
+        blend: l.blend,
+        marks: Vec::new(),
+        shared: Vec::new(),
+        clips: l.clips.clone(),
+        lanes: l.lanes.clone(),
+        effects: l.effects.clone(),
+        group: l.group,
+    }
+}
+
+/// `all` has the marks that the layers of the versions tell by their places.
+fn read_layer(
+    l: FileLayer,
+    patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>,
+    all: &[Placed],
+) -> Layer {
+    let own = l.marks.into_iter().map(|m| read_mark(m, patch));
+    let shared = l.shared.into_iter().filter_map(|i| all.get(i).cloned());
+    Layer {
+        name: l.name,
+        visible: l.visible,
+        locked: l.locked,
+        opacity: l.opacity,
+        blend: l.blend,
+        marks: own.chain(shared).collect(),
+        clips: l.clips,
+        lanes: l.lanes,
+        effects: l.effects,
+        group: l.group,
+    }
+}
+
+/// Puts right what cannot be right in a drawing that was read.
+fn repaired_drawing(mut d: Drawing) -> Drawing {
+    if d.layers.is_empty() {
+        d.layers.push(Layer::new("Layer 1"));
+    }
+    for l in &mut d.layers {
+        l.opacity = within(l.opacity, 0.0, 1.0, 1.0);
+        l.effects = repaired_effects(std::mem::take(&mut l.effects));
+        l.repair_time();
+    }
+    let mut seen = std::collections::HashSet::new();
+    d.groups.retain(|g| seen.insert(g.id));
+    for g in &mut d.groups {
+        g.opacity = within(g.opacity, 0.0, 1.0, 1.0);
+        g.effects = repaired_effects(std::mem::take(&mut g.effects));
+    }
+    d.effects = repaired_effects(std::mem::take(&mut d.effects));
+    d.active = d.active.min(d.layers.len() - 1);
+    d.tidy_groups();
+    d
 }
 
 fn repaired_effects(mut list: Vec<Effect>) -> Vec<Effect> {

@@ -5,7 +5,7 @@ use nigredo::effect::{Effect, Filter, number};
 use nigredo::film::Stage;
 use nigredo::geometry::{Bounds, pt};
 use nigredo::patch::PRESETS;
-use nigredo::project::{Cue, Hand, Paper, Project, Stand};
+use nigredo::project::{Cue, Hand, Paper, Project, Stand, Version};
 use nigredo::render::View;
 use nigredo::{Blend, Clock, Drawing, Group, Ink, Layer, Mark, Patch, Sample, Settings, Tool};
 
@@ -46,6 +46,7 @@ fn project() -> Project {
         place: Bounds { x0: -20.5, y0: 3.0, x1: 691.0, y1: 1268.25 },
         sheet: Some(Paper { name: "Reel".into(), width: 1080, height: 1920, density: 72 }),
         cue: None,
+        versions: Vec::new(),
         hand: Hand {
             patches: vec![
                 Stand { id: 7, name: Some("Veines".into()), patch: shared },
@@ -247,4 +248,44 @@ fn groups_and_effects_come_back_and_are_repaired() {
     assert_eq!(list[0].knobs[0], 1.0);
     assert_eq!(back.layers[0].group, None);
     assert!(back.groups.is_empty());
+}
+
+#[test]
+fn versions_come_back_and_share_their_marks() {
+    let mut p = project();
+    let before = Arc::new(p.drawing.clone());
+    // One mark goes, one comes, one changes, and the layers change places.
+    let d = &mut p.drawing;
+    let gone = d.layers[1].marks.remove(1);
+    d.draw(mark(Tool::Web, None, 40.0));
+    Arc::make_mut(&mut d.layers[0].marks[0].mark).settings.size = 5.0;
+    d.layers.swap(0, 1);
+    let version = |name: &str, kept, drawing| Version { name: name.into(), time: 9, kept, drawing };
+    p.versions = vec![
+        version("Before", true, before.clone()),
+        version("Aside", false, before.clone()),
+        version("After", true, Arc::new(p.drawing.clone())),
+    ];
+    let text = p.to_text(None);
+    let back = Project::from_text(&text, None).unwrap();
+    let names: Vec<&str> = back.versions.iter().map(|v| &v.name[..]).collect();
+    assert_eq!(names, ["Before", "After"], "what nobody asked for is not saved");
+    let then = &back.versions[0].drawing;
+    assert_eq!((then.seed, then.paper, then.active), (before.seed, before.paper, before.active));
+    assert!(before.layers.iter().zip(&then.layers).all(|(a, b)| {
+        let ids = |l: &Layer| l.marks.iter().map(|p| (p.id, p.maker)).collect::<Vec<_>>();
+        ids(a) == ids(b) && a.name == b.name && a.opacity == b.opacity
+    }));
+    assert_eq!(then.layers[1].marks[1].id, gone.id);
+    assert_eq!(then.layers[0].marks[0].mark.settings.size, 17.3);
+    // The same marks are the same in memory too, and only written once.
+    let now = &back.drawing.layers[0].marks[0].mark;
+    assert!(Arc::ptr_eq(now, &then.layers[1].marks[0].mark));
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["former"].as_array().unwrap().len(), 2);
+
+    // A file that lost some of them still opens.
+    let mut file = file;
+    file.as_object_mut().unwrap().remove("former");
+    assert_eq!(Project::from_text(&file.to_string(), None).unwrap().versions.len(), 2);
 }
