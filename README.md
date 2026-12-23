@@ -122,7 +122,7 @@ with their names.
 
 ### History
 
-![The history, with two versions and a step shown on the sheet](docs/history.png)
+![The history, with a version shown on the sheet while the pointer is over it](docs/history.png)
 
 Every step has its name. Hold the pointer over one to see the drawing as it was,
 click to go there, or drag the slider to travel through them. **Keep this version**
