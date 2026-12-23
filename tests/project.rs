@@ -4,6 +4,7 @@ use std::sync::Arc;
 use nigredo::effect::{Effect, Filter, number};
 use nigredo::film::Stage;
 use nigredo::geometry::{Bounds, pt};
+use nigredo::live::{Pad, Scene};
 use nigredo::patch::PRESETS;
 use nigredo::project::{Cue, Hand, Paper, Project, Stand, Version};
 use nigredo::render::View;
@@ -41,6 +42,8 @@ fn project() -> Project {
     d.layers[0].marks.remove(0);
     d.layers[1].marks[0].maker = Some(7);
     d.clock = Clock { now: 0.0, length: 7.742 };
+    d.number_layers();
+    d.scenes = vec![Scene { name: "Intro".into(), pads: vec![Pad::Layer(2), Pad::Group(9)] }];
     Project {
         drawing: d,
         place: Bounds { x0: -20.5, y0: 3.0, x1: 691.0, y1: 1268.25 },

@@ -567,6 +567,19 @@ pub fn rename(p: &Painter, r: Rect, c: Color32) {
     p.line_segment([at(r, 13.5, 7.0), at(r, 17.0, 10.5)], line);
 }
 
+/// Four pads, one of them lit.
+pub fn live(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 14.0, c);
+    for (x, y) in [(4.0, 4.0), (13.5, 4.0), (4.0, 13.5), (13.5, 13.5)] {
+        let pad = Rect::from_min_max(at(r, x, y), at(r, x + 6.5, y + 6.5));
+        if x > 5.0 && y < 5.0 {
+            p.rect_filled(pad.expand(r.width() / 28.0), 1.5, c);
+        } else {
+            p.rect_stroke(pad, 1.5, line, eframe::egui::StrokeKind::Middle);
+        }
+    }
+}
+
 /// A ribbon between the pages.
 pub fn bookmark(p: &Painter, r: Rect, c: Color32) {
     let line = Stroke::new(r.width() / 12.0, c);

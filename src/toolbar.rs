@@ -204,7 +204,7 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     let format = button(ui, "Format", true, icons::format);
     let menu = Popup::menu(&format).frame(menu_frame());
     menu.close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| formats(app, ui));
-    field(ui, "Line Weight", 78.0, 55.0, |ui| stepper(ui, &mut app.line_weight));
+    field(ui, "Weight", 62.0, 55.0, |ui| stepper(ui, &mut app.line_weight));
     app.sync_line();
     divider(ui);
 
@@ -226,8 +226,8 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     if swatch.on_hover_text("Draw with the other colour (X)").clicked() {
         app.swap_ink();
     }
-    field(ui, "Opacity", 92.0, 84.0, |ui| {
-        slider(ui, 84.0, &mut app.settings.opacity, 0.05..=1.0);
+    field(ui, "Opacity", 78.0, 70.0, |ui| {
+        slider(ui, 70.0, &mut app.settings.opacity, 0.05..=1.0);
     });
     divider(ui);
 
@@ -269,6 +269,11 @@ fn buttons(app: &mut App, ui: &mut Ui) {
     let hint = format!("The layers in time: clips, automation, transitions ({COMMAND} T)");
     if arrange.on_hover_text(hint).clicked() {
         app.toggle_arrange(ui);
+    }
+    let live = button(ui, "Live", false, icons::live);
+    let hint = format!("Play the layers in front of people ({COMMAND} Shift L)");
+    if live.on_hover_text(hint).clicked() {
+        app.toggle_live();
     }
     let runs = app.film.as_ref().is_some_and(|f| f.runs);
     let (name, picture): (_, Icon) =

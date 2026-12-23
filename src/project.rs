@@ -14,6 +14,7 @@ use crate::drawing::{Clock, Drawing};
 use crate::effect::{Effect, number};
 use crate::geometry::{Bounds, Point, pt};
 use crate::layer::{Blend, Group, Layer, Placed};
+use crate::live::Scene;
 use crate::mark::{Colour, Mark, Sample, Settings};
 use crate::patch::Patch;
 use crate::timeline::{Clip, Lane};
@@ -116,6 +117,8 @@ struct File {
     layers: Vec<FileLayer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scenes: Vec<Scene>,
     /// Those of the whole sheet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     effects: Vec<Effect>,
@@ -152,6 +155,8 @@ struct FileVersion {
     layers: Vec<FileLayer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scenes: Vec<Scene>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     effects: Vec<Effect>,
 }
@@ -194,6 +199,8 @@ struct FileLayer {
     effects: Vec<Effect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     group: Option<u32>,
+    #[serde(default)]
+    id: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -303,6 +310,7 @@ impl Project {
                 active: v.drawing.active,
                 layers,
                 groups: v.drawing.groups.clone(),
+                scenes: v.drawing.scenes.clone(),
                 effects: v.drawing.effects.clone(),
             });
         }
@@ -331,6 +339,7 @@ impl Project {
             active: d.active,
             layers,
             groups: d.groups.clone(),
+            scenes: d.scenes.clone(),
             effects: d.effects.clone(),
             patches: shelf.0.iter().map(|p| (**p).clone()).collect(),
             place: [b.x0, b.y0, b.x1, b.y1],
@@ -374,6 +383,7 @@ impl Project {
                 active: v.active,
                 layers,
                 groups: v.groups,
+                scenes: v.scenes,
                 effects: v.effects,
                 clock,
                 excerpt: None,
@@ -430,6 +440,7 @@ impl Project {
         });
         let drawing = repaired_drawing(Drawing {
             groups: file.groups,
+            scenes: file.scenes,
             effects: file.effects,
             seed: file.seed,
             paper: file.paper,
@@ -554,6 +565,7 @@ fn write_layer(l: &Layer) -> FileLayer {
         lanes: l.lanes.clone(),
         effects: l.effects.clone(),
         group: l.group,
+        id: l.id,
     }
 }
 
@@ -576,6 +588,7 @@ fn read_layer(
         lanes: l.lanes,
         effects: l.effects,
         group: l.group,
+        id: l.id,
     }
 }
 
@@ -598,6 +611,7 @@ fn repaired_drawing(mut d: Drawing) -> Drawing {
     d.effects = repaired_effects(std::mem::take(&mut d.effects));
     d.active = d.active.min(d.layers.len() - 1);
     d.tidy_groups();
+    d.number_layers();
     d
 }
 

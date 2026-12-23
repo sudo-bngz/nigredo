@@ -7,15 +7,18 @@ mod ear;
 mod effects;
 mod export_screen;
 mod files;
+mod gpu;
 mod history;
 mod icons;
 mod layers;
+mod loops;
 mod music;
 mod projector;
 mod proof;
 mod rack;
 mod sheet;
 mod speaker;
+mod stage;
 mod surface;
 mod tablet;
 mod theme;
@@ -83,7 +86,7 @@ fn main() -> ExitCode {
         viewport: ViewportBuilder::default()
             .with_title("nigredo")
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([1130.0, 480.0]),
+            .with_min_inner_size([1160.0, 480.0]),
         ..Default::default()
     };
     match eframe::run_native(

@@ -60,6 +60,8 @@ pub struct Drawing {
     /// From the bottom to the top. There is always at least one.
     pub layers: Vec<Layer>,
     pub groups: Vec<Group>,
+    /// What is played together in front of people.
+    pub scenes: Vec<crate::live::Scene>,
     /// What is done to the whole sheet, its paper included.
     pub effects: Vec<Effect>,
     /// The layer being drawn on.
@@ -85,6 +87,7 @@ impl Drawing {
             paper: [255; 3],
             layers: vec![Layer::new("Layer 1")],
             groups: Vec::new(),
+            scenes: Vec::new(),
             effects: Vec::new(),
             active: 0,
             clock: Clock::default(),
