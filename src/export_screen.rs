@@ -16,12 +16,7 @@ use nigredo::geometry::Bounds;
 
 use crate::proof::{Proof, Prover, on_screen};
 use crate::sheet::{SHEETS, Sheet};
-
-const TEXT: Color32 = Color32::from_rgb(24, 24, 24);
-const FAINT: Color32 = Color32::from_rgb(110, 110, 110);
-const ALERT: Color32 = Color32::from_rgb(170, 40, 30);
-const DESK: Color32 = Color32::from_rgb(92, 92, 92);
-const PICKED: Color32 = Color32::from_rgb(104, 118, 136);
+use crate::theme::{PRESSED, skin};
 
 /// What is remembered from one export to the next.
 #[derive(Clone)]
@@ -190,7 +185,7 @@ impl ExportScreen {
     pub fn show(&mut self, ui: &mut Ui) -> Outcome {
         self.receive(ui);
         let mut outcome = Outcome::Stay;
-        let side = Frame::new().fill(Color32::from_gray(232)).inner_margin(Margin::same(14));
+        let side = Frame::new().fill(skin().panel).inner_margin(Margin::same(14));
         Panel::right("export settings").exact_size(318.0).resizable(false).frame(side).show(
             ui,
             |ui| {
@@ -321,7 +316,7 @@ impl ExportScreen {
     fn settings(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing = vec2(8.0, 7.0);
         controls_stand_out(ui);
-        ui.label(RichText::new("Export").size(19.0).color(TEXT));
+        ui.label(RichText::new("Export").size(19.0).color(skin().text));
         self.format_settings(ui);
         self.size_settings(ui);
         self.motion_settings(ui);
@@ -334,7 +329,7 @@ impl ExportScreen {
                 self.habits.folder = folder;
             }
             let path = self.habits.folder.display().to_string();
-            ui.add(Label::new(RichText::new(&path).size(11.5).color(FAINT)).truncate())
+            ui.add(Label::new(RichText::new(&path).size(11.5).color(skin().faint)).truncate())
                 .on_hover_text(path);
         });
     }
@@ -368,7 +363,7 @@ impl ExportScreen {
         );
         if o.format.is_video() && export::ffmpeg().is_none() {
             let text = "Needs ffmpeg, which was not found: brew install ffmpeg";
-            ui.label(RichText::new(text).size(11.5).color(ALERT));
+            ui.label(RichText::new(text).size(11.5).color(skin().alert));
         }
         if o.format == Format::WebP {
             ui.add(check(&mut o.lossless, "Lossless"));
@@ -571,13 +566,13 @@ impl ExportScreen {
 
     fn buttons(&mut self, ui: &mut Ui, outcome: &mut Outcome) {
         if let Some(problem) = &self.problem {
-            ui.label(RichText::new(problem).size(12.0).color(ALERT));
+            ui.label(RichText::new(problem).size(12.0).color(skin().alert));
         }
         controls_stand_out(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let text = if self.pending { "Exporting…" } else { "Export" };
             let text = RichText::new(text).size(14.0).color(Color32::WHITE);
-            let export = Button::new(text).fill(PICKED).min_size(vec2(120.0, 32.0));
+            let export = Button::new(text).fill(PRESSED).min_size(vec2(120.0, 32.0));
             if ui.add_enabled(!self.pending, export).on_hover_text("Enter").clicked() {
                 self.pending = true;
                 self.problem = None;
@@ -591,7 +586,7 @@ impl ExportScreen {
 
     fn proof_view(&mut self, ui: &mut Ui) {
         let (desk, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        ui.painter().rect_filled(desk, 0.0, DESK);
+        ui.painter().rect_filled(desk, 0.0, skin().desk);
         let (bar, stage) = desk.split_top_bottom_at_y(desk.bottom() - 34.0);
         let (stage, bar) = (bar, stage);
 
@@ -680,8 +675,8 @@ impl ExportScreen {
     }
 
     fn status(&mut self, ui: &mut Ui, bar: Rect) {
-        ui.painter().rect_filled(bar, 0.0, Color32::from_gray(222));
-        ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, Color32::from_gray(140)));
+        ui.painter().rect_filled(bar, 0.0, skin().strip);
+        ui.painter().hline(bar.x_range(), bar.top(), Stroke::new(1.0, skin().edge));
         let layout = Layout::left_to_right(Align::Center);
         let inner = egui::UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 0.0))).layout(layout);
         let mut ui = ui.new_child(inner);
@@ -709,12 +704,12 @@ impl ExportScreen {
                     let seconds = motion.seconds() * times as f32;
                     text += &format!("   {} frames, {:.1} s", motion.frames(), seconds);
                 }
-                ui.label(RichText::new(text).size(12.5).color(TEXT));
+                ui.label(RichText::new(text).size(12.5).color(skin().text));
             }
         } else {
             let part = self.prover.progress();
             ui.add(ProgressBar::new(part).desired_width(160.0).desired_height(8.0));
-            ui.label(RichText::new("Preparing the preview").size(12.5).color(FAINT));
+            ui.label(RichText::new("Preparing the preview").size(12.5).color(skin().faint));
         }
     }
 }
@@ -739,31 +734,31 @@ fn weight(bytes: usize) -> String {
 fn controls_stand_out(ui: &mut Ui) {
     let widgets = &mut ui.visuals_mut().widgets;
     for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-        state.bg_fill = Color32::from_gray(252);
-        state.weak_bg_fill = Color32::from_gray(252);
-        state.bg_stroke = Stroke::new(1.0, Color32::from_gray(150));
+        state.bg_fill = skin().button;
+        state.weak_bg_fill = skin().button;
+        state.bg_stroke = Stroke::new(1.0, skin().edge);
     }
     // The rail of a slider takes this one.
-    ui.visuals_mut().selection.bg_fill = PICKED;
+    ui.visuals_mut().selection.bg_fill = PRESSED;
     ui.visuals_mut().slider_trailing_fill = true;
 }
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.separator();
-    ui.label(RichText::new(text).size(14.0).color(TEXT));
+    ui.label(RichText::new(text).size(14.0).color(skin().text));
 }
 
 fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.5).color(FAINT));
+    ui.label(RichText::new(text).size(11.5).color(skin().faint));
 }
 
 fn name(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.5).color(TEXT));
+    ui.label(RichText::new(text).size(12.5).color(skin().text));
 }
 
 fn check<'a>(value: &'a mut bool, text: &'a str) -> Checkbox<'a> {
-    Checkbox::new(value, RichText::new(text).size(12.5).color(TEXT))
+    Checkbox::new(value, RichText::new(text).size(12.5).color(skin().text))
 }
 
 fn row(ui: &mut Ui, text: &str, controls: impl FnOnce(&mut Ui)) {
@@ -771,7 +766,7 @@ fn row(ui: &mut Ui, text: &str, controls: impl FnOnce(&mut Ui)) {
         ui.spacing_mut().item_spacing.x = 5.0;
         let (r, _) = ui.allocate_exact_size(vec2(78.0, 20.0), Sense::hover());
         let font = FontId::proportional(12.5);
-        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, font, TEXT);
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, font, skin().text);
         ui.spacing_mut().slider_width = 125.0;
         controls(ui);
     });
@@ -779,11 +774,11 @@ fn row(ui: &mut Ui, text: &str, controls: impl FnOnce(&mut Ui)) {
 
 /// One of a few exclusive choices.
 fn pill(ui: &mut Ui, text: &str, on: bool, width: f32) -> bool {
-    let (fill, ink) = if on { (PICKED, Color32::WHITE) } else { (Color32::from_gray(250), TEXT) };
+    let (fill, ink) = if on { (PRESSED, Color32::WHITE) } else { (skin().button, skin().text) };
     let text = RichText::new(text).size(12.5).color(ink);
     let button = Button::new(text)
         .fill(fill)
-        .stroke(Stroke::new(1.0, Color32::from_gray(150)))
+        .stroke(Stroke::new(1.0, skin().edge))
         .min_size(vec2(width, 24.0));
     ui.add(button).clicked()
 }

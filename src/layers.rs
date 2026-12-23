@@ -15,14 +15,12 @@ use nigredo::{Blend, Colour, Drawing, Layer, Placed};
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::surface::same;
-use crate::toolbar::{FAINT, PRESSED, TEXT, item, label, menu_frame, slider};
+use crate::theme::{PRESSED, skin};
+use crate::toolbar::{item, label, menu_frame, slider};
 
 pub const WIDTH: f32 = 218.0;
 const ROW: f32 = 46.0;
 const THUMB: f32 = 38.0;
-const BACK: Color32 = Color32::from_rgb(232, 232, 232);
-const EDGE: Color32 = Color32::from_rgb(150, 150, 150);
-const PICKED: Color32 = Color32::from_rgb(196, 207, 222);
 
 #[derive(Default)]
 pub struct Panel {
@@ -63,8 +61,8 @@ enum Wish {
 
 pub fn show(app: &mut App, ui: &mut Ui, free: Rect) {
     let area = app.panel.area(free);
-    ui.painter().rect_filled(area, 0.0, BACK);
-    ui.painter().vline(area.left(), area.y_range(), Stroke::new(1.0, EDGE));
+    ui.painter().rect_filled(area, 0.0, skin().panel);
+    ui.painter().vline(area.left(), area.y_range(), Stroke::new(1.0, skin().edge));
     // Takes the clicks that fall between its buttons.
     ui.interact(area, ui.scope_id().with("layers"), Sense::click_and_drag());
     let mut wish = None;
@@ -74,7 +72,7 @@ pub fn show(app: &mut App, ui: &mut Ui, free: Rect) {
     let head = Rect::from_min_size(area.min, vec2(WIDTH, 30.0)).shrink2(vec2(10.0, 0.0));
     let row = Layout::left_to_right(Align::Center);
     let mut head = ui.new_child(place(head).layout(row).id_salt("head"));
-    head.label(RichText::new("Layers").size(14.0).color(TEXT));
+    head.label(RichText::new("Layers").size(14.0).color(skin().text));
     head.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if tool(ui, icons::clear, true).on_hover_text("Close (Cmd/Ctrl L)").clicked() {
             app.panel.open = false;
@@ -84,7 +82,7 @@ pub fn show(app: &mut App, ui: &mut Ui, free: Rect) {
     let look = Rect::from_min_size(area.min + vec2(0.0, 30.0), vec2(WIDTH, 28.0));
     let mut look = ui.new_child(place(look.shrink2(vec2(10.0, 0.0))).layout(row).id_salt("look"));
     let blend = app.drawing.layers[active].blend;
-    let text = RichText::new(format!("{} \u{23f7}", blend.name())).size(11.5).color(TEXT);
+    let text = RichText::new(format!("{} \u{23f7}", blend.name())).size(11.5).color(skin().text);
     let button = look.add_sized(
         vec2(72.0, 20.0),
         eframe::egui::Label::new(text).selectable(false).sense(Sense::click()),
@@ -104,7 +102,7 @@ pub fn show(app: &mut App, ui: &mut Ui, free: Rect) {
     app.fade_layer(ui, opacity);
 
     let foot = area.with_min_y(area.bottom() - 34.0);
-    ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, EDGE));
+    ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, skin().edge));
     let mut foot = ui.new_child(place(foot.shrink2(vec2(10.0, 0.0))).layout(row).id_salt("foot"));
     let merges = can_merge(&app.drawing);
     let several = app.drawing.layers.len() > 1;
@@ -173,11 +171,11 @@ fn rows(app: &mut App, ui: &mut Ui, wish: &mut Option<Wish>) {
         let layer = &app.drawing.layers[i];
         let (r, hit) = ui.allocate_exact_size(vec2(WIDTH - 1.0, ROW), Sense::click_and_drag());
         let active = i == app.drawing.active;
-        let ink = if layer.visible { TEXT } else { FAINT };
+        let ink = if layer.visible { skin().text } else { skin().faint };
         if active || app.panel.carried == Some(i) {
-            ui.painter().rect_filled(r, 0.0, PICKED);
+            ui.painter().rect_filled(r, 0.0, skin().picked);
         }
-        ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, Color32::from_gray(205)));
+        ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, skin().line));
 
         let eye = Rect::from_center_size(pos2(r.left() + 17.0, r.center().y), vec2(26.0, ROW));
         let eye_hit = ui.interact(eye, hit.id.with("eye"), Sense::click());
@@ -198,7 +196,7 @@ fn rows(app: &mut App, ui: &mut Ui, wish: &mut Option<Wish>) {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture.id(), small, whole, Color32::WHITE);
         }
-        ui.painter().rect_stroke(small, 0.0, Stroke::new(1.0, EDGE), StrokeKind::Outside);
+        ui.painter().rect_stroke(small, 0.0, Stroke::new(1.0, skin().edge), StrokeKind::Outside);
 
         let words = Rect::from_min_max(
             pos2(r.left() + 82.0, r.top() + 6.0),
@@ -242,7 +240,7 @@ fn rows(app: &mut App, ui: &mut Ui, wish: &mut Option<Wish>) {
                     Align2::LEFT_BOTTOM,
                     about,
                     FontId::proportional(10.5),
-                    FAINT,
+                    skin().faint,
                 );
             }
         }
@@ -251,7 +249,7 @@ fn rows(app: &mut App, ui: &mut Ui, wish: &mut Option<Wish>) {
         let lock_hit = ui.interact(lock, hit.id.with("lock"), Sense::click());
         if layer.locked || lock_hit.hovered() || hit.hovered() {
             let picture = if layer.locked { icons::locked } else { icons::unlocked };
-            let ink = if layer.locked { TEXT } else { FAINT };
+            let ink = if layer.locked { skin().text } else { skin().faint };
             picture(ui.painter(), Rect::from_center_size(lock.center(), vec2(16.0, 16.0)), ink);
         }
         if lock_hit.on_hover_text("Lock: nothing can be drawn on it").clicked() {
@@ -350,9 +348,9 @@ pub fn alone(d: &mut Drawing, i: usize) {
 fn tool(ui: &mut Ui, icon: Icon, on: bool) -> Response {
     let (r, hit) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
     if on && hit.hovered() {
-        ui.painter().rect_filled(r, 3.0, Color32::from_gray(210));
+        ui.painter().rect_filled(r, 3.0, skin().hover);
     }
-    icon(ui.painter(), r.shrink(3.0), if on { TEXT } else { Color32::from_gray(180) });
+    icon(ui.painter(), r.shrink(3.0), if on { skin().text } else { skin().off });
     hit
 }
 

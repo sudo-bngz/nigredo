@@ -22,7 +22,8 @@ use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::layers;
 use crate::rack;
-use crate::toolbar::{COMMAND, PRESSED, item, label, menu_frame};
+use crate::theme::{self, PRESSED, SCREEN, skin};
+use crate::toolbar::{COMMAND, item, label, menu_frame};
 
 const HEAD: f32 = 32.0;
 const NUMBERS: f32 = 18.0;
@@ -35,16 +36,6 @@ const OPEN: f32 = 84.0;
 const FOLDED: f32 = 24.0;
 const SOUND: f32 = 38.0;
 
-const BACK: Color32 = Color32::from_rgb(44, 44, 47);
-const HEADER: Color32 = Color32::from_rgb(58, 58, 62);
-const TABLE: Color32 = Color32::from_rgb(52, 52, 56);
-const CHOSEN: Color32 = Color32::from_rgb(63, 63, 68);
-const FIELD: Color32 = Color32::from_rgb(78, 78, 83);
-const DARK: Color32 = Color32::from_rgb(30, 34, 36);
-const PALE: Color32 = Color32::from_rgb(200, 200, 203);
-const DIM: Color32 = Color32::from_rgb(140, 140, 145);
-/// What is chosen, and the moment that is seen: the colour of the hand in the rack.
-const GOLD: Color32 = Color32::from_rgb(222, 170, 48);
 /// The colour of a cable that carries a control.
 const CABLE: Color32 = Color32::from_rgb(62, 142, 204);
 
@@ -173,7 +164,7 @@ pub fn keys(app: &mut App, ui: &Ui) {
 
 pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
     let area = app.arrange.area(table);
-    ui.painter().rect_filled(area, 0.0, BACK);
+    ui.painter().rect_filled(area, 0.0, skin().table);
     // Nothing under it may be reached through it.
     ui.interact(area, Id::unique("arrange ground"), Sense::click_and_drag());
     let edge = Rect::from_x_y_ranges(area.x_range(), area.top() - 3.0..=area.top() + 4.0);
@@ -230,12 +221,12 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
     let x = scale.x(now);
     if time.x_range().contains(x) {
         let p = ui.painter();
-        p.vline(x, ruler.top() + NUMBERS..=area.bottom(), Stroke::new(1.5, GOLD));
+        p.vline(x, ruler.top() + NUMBERS..=area.bottom(), Stroke::new(1.5, skin().gold));
         // A drop of ink that runs along the ruler.
         let c = pos2(x, ruler.top() + NUMBERS + 4.0);
         let tip = [vec2(-4.4, 1.6), vec2(4.4, 1.6), vec2(0.0, 9.5)].map(|v| c + v);
-        p.add(Shape::convex_polygon(tip.to_vec(), GOLD, Stroke::NONE));
-        p.circle_filled(c, 4.7, GOLD);
+        p.add(Shape::convex_polygon(tip.to_vec(), skin().gold, Stroke::NONE));
+        p.circle_filled(c, 4.7, skin().gold);
     }
     if !ui.input(|i| i.pointer.any_down()) {
         app.arrange.hold = None;
@@ -287,16 +278,16 @@ fn settle(app: &App, scale: &mut Scale, time: Rect) {
 }
 
 fn show_head(app: &mut App, ui: &mut Ui, area: Rect, scale: &Scale) {
-    ui.painter().rect_filled(area, 0.0, HEADER);
+    ui.painter().rect_filled(area, 0.0, skin().head);
     let place =
         |r: Rect, layout| UiBuilder::new().max_rect(r.shrink2(vec2(10.0, 0.0))).layout(layout);
     let mut row = ui.new_child(place(area, Layout::left_to_right(Align::Center)).id_salt("a head"));
     row.spacing_mut().item_spacing.x = 5.0;
     let look = &mut row.visuals_mut().widgets;
     for w in [&mut look.inactive, &mut look.hovered, &mut look.active] {
-        (w.bg_fill, w.weak_bg_fill) = (DARK, DARK);
-        w.fg_stroke.color = PALE;
-        w.bg_stroke = Stroke::new(1.0, FIELD);
+        (w.bg_fill, w.weak_bg_fill) = (skin().field, skin().field);
+        w.fg_stroke.color = skin().words;
+        w.bg_stroke = Stroke::new(1.0, skin().key);
     }
     let ui = &mut row;
     let lines = app.arrange.lines;
@@ -358,7 +349,7 @@ fn close(app: &mut App, ui: &mut Ui) {
         icons::clear(
             ui.painter(),
             r.shrink(5.0),
-            if hit.hovered() { Color32::WHITE } else { PALE },
+            if hit.hovered() { skin().lit } else { skin().words },
         );
         if hit.on_hover_text(format!("Close ({COMMAND} T)")).clicked() {
             app.arrange.open = false;
@@ -415,7 +406,7 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
         ui.ctx().set_cursor_icon(CursorIcon::ZoomIn);
     }
     hit.on_hover_text("Drag down to zoom, sideways to scroll. Double click shows it all.");
-    ui.painter().hline(area.x_range(), area.bottom(), Stroke::new(1.0, HEADER));
+    ui.painter().hline(area.x_range(), area.bottom(), Stroke::new(1.0, skin().head));
     let p = ui.painter().with_clip_rect(area.with_min_x(time.left()));
     let step = scale.step(44.0);
     let fine = scale.step(13.0);
@@ -429,11 +420,11 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
         // Dots for the grid, larger on the bars that have a number.
         let named = (bars / step).fract().abs() < 1e-3;
         let whole = bars.fract() == 0.0;
-        p.circle_filled(pos2(x, scrub.center().y), if named { 1.8 } else { 1.0 }, DIM);
+        p.circle_filled(pos2(x, scrub.center().y), if named { 1.8 } else { 1.0 }, skin().dim);
         if named {
             let beat = (bars.fract() * 4.0).floor() + 1.0;
             let name = if whole { format!("{}", bars + 1.0) } else { format!("\u{b7}{beat}") };
-            let ink = if whole { PALE } else { DIM };
+            let ink = if whole { skin().words } else { skin().dim };
             // The first one is not cut by the edge.
             let x = x.max(time.left() + 5.0);
             p.text(pos2(x, numbers.center().y + 2.0), Align2::CENTER_CENTER, name, font(10.5), ink);
@@ -455,8 +446,8 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
         let grip =
             ui.interact(flag.expand2(vec2(3.0, 0.0)), Id::unique("arrange end"), Sense::drag());
         let lit = grip.hovered() || grip.dragged();
-        p.rect_filled(flag, 3.0, if lit { GOLD } else { FIELD });
-        let ink = if lit { DARK } else { PALE };
+        p.rect_filled(flag, 3.0, if lit { skin().gold } else { skin().key });
+        let ink = if lit { SCREEN } else { skin().words };
         p.text(flag.center(), Align2::CENTER_CENTER, "end", font(10.5), ink);
         if lit {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -477,16 +468,22 @@ fn show_ruler(app: &mut App, ui: &mut Ui, area: Rect, time: Rect, scale: &mut Sc
     }
     // Beside it, the time.
     let side = area.with_max_x(time.left());
-    ui.painter().rect_filled(side, 0.0, BACK);
+    ui.painter().rect_filled(side, 0.0, skin().table);
     let now = app.drawing.clock.now;
     let bars = now / scale.bar;
     let beat = (bars.fract() * 4.0).floor() + 1.0;
     let p = ui.painter();
     let at = pos2(side.left() + 12.0, side.center().y);
     let bar = format!("{}\u{b7}{beat}", bars.floor() + 1.0);
-    let bar = p.text(at, Align2::LEFT_CENTER, bar, font(17.0), GOLD);
+    let bar = p.text(at, Align2::LEFT_CENTER, bar, font(17.0), skin().gold);
     let seconds = format!("{now:.1} s of {:.1}", app.length);
-    p.text(pos2(bar.right() + 10.0, at.y + 1.0), Align2::LEFT_CENTER, seconds, font(11.0), DIM);
+    p.text(
+        pos2(bar.right() + 10.0, at.y + 1.0),
+        Align2::LEFT_CENTER,
+        seconds,
+        font(11.0),
+        skin().dim,
+    );
 }
 
 fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
@@ -499,7 +496,7 @@ fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
     let active = i == app.drawing.active;
     let visible = app.drawing.layers[i].visible;
     let p = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
-    let table = if active { CHOSEN } else { TABLE };
+    let table = if active { skin().chosen } else { skin().lane };
     p.rect_filled(lane, 0.0, table);
     grid(&p, lane, scale);
 
@@ -536,7 +533,11 @@ fn track(app: &mut App, ui: &mut Ui, i: usize, scale: &Scale) {
     let after = scale.x(app.length);
     if after < lane.right() {
         let beyond = lane.with_min_x(after.max(lane.left()));
-        p.rect_filled(beyond, 0.0, Color32::from_black_alpha(90));
+        p.rect_filled(
+            beyond,
+            0.0,
+            Color32::from_black_alpha(if theme::is_light() { 34 } else { 90 }),
+        );
     }
     header(app, ui, i, side, folded);
 }
@@ -552,7 +553,7 @@ fn grid(p: &Painter, r: Rect, scale: &Scale) {
         }
         // Every fourth one stands out.
         let strong = (n as i64) % 4 == 0;
-        let ink = Color32::from_white_alpha(if strong { 20 } else { 7 });
+        let ink = (skin().veil)(if strong { 22 } else { 8 });
         p.vline(x, r.y_range(), Stroke::new(1.0, ink));
         n += 1.0;
     }
@@ -575,7 +576,7 @@ fn show_clip(app: &App, p: &Painter, layer: usize, clip: &Clip, r: Rect, look: &
     let paper = Color32::from_rgb(red, green, blue);
     let bright =
         |c: Color32| f32::from(c.r()) * 0.3 + f32::from(c.g()) * 0.59 + f32::from(c.b()) * 0.11;
-    let ink = if bright(paper) > 125.0 { DARK } else { Color32::from_gray(225) };
+    let ink = if bright(paper) > 125.0 { SCREEN } else { Color32::from_gray(225) };
     p.rect_filled(r, 3.0, paper);
     if let Some(picture) = look.picture.filter(|_| r.height() > 40.0) {
         // The drawing all along the strip. Behind a line it is only a trace.
@@ -612,7 +613,7 @@ fn show_clip(app: &App, p: &Painter, layer: usize, clip: &Clip, r: Rect, look: &
         p.rect_filled(r, 3.0, look.table.gamma_multiply(0.72));
     }
     let edge = if look.chosen {
-        Stroke::new(2.0, GOLD)
+        Stroke::new(2.0, skin().gold)
     } else {
         Stroke::new(1.0, Color32::from_black_alpha(110))
     };
@@ -724,7 +725,12 @@ fn hold_clip(
             if near || held || app.arrange.clip == Some((i, c)) {
                 let lit = corner.hovered() || corner.dragged();
                 let p = ui.painter().with_clip_rect(r.expand(5.0).intersect(ui.clip_rect()));
-                p.circle(spot.center(), if lit { 5.5 } else { 4.2 }, GOLD, Stroke::new(1.5, DARK));
+                p.circle(
+                    spot.center(),
+                    if lit { 5.5 } else { 4.2 },
+                    skin().gold,
+                    Stroke::new(1.5, SCREEN),
+                );
             }
             let corner = corner.on_hover_text("Drag it into the clip for a transition");
             grips.push((corner, grip, CursorIcon::ResizeHorizontal));
@@ -954,7 +960,7 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
         // Nothing is plugged yet: a trace of where the knob rests.
         let mut x = from + 4.0;
         while x < to {
-            p.circle(pos2(x, at), 1.5, DIM, Stroke::new(0.5, DARK));
+            p.circle(pos2(x, at), 1.5, skin().dim, Stroke::new(0.5, SCREEN));
             x += 9.0;
         }
         if let Some(at) = hover {
@@ -973,9 +979,9 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     p.add(Shape::line(path, Stroke::new(2.4, CABLE)));
     let over = held.or_else(|| hover.and_then(near));
     for (k, d) in dots.iter().enumerate() {
-        let (size, ring) = if over == Some(k) { (5.6, GOLD) } else { (4.4, CABLE) };
-        p.circle(*d, size, DARK, Stroke::new(2.0, ring));
-        p.circle_filled(*d, 1.4, PALE);
+        let (size, ring) = if over == Some(k) { (5.6, skin().gold) } else { (4.4, CABLE) };
+        p.circle(*d, size, SCREEN, Stroke::new(2.0, ring));
+        p.circle_filled(*d, 1.4, skin().words);
     }
     let shown = held.or(over).and_then(|k| Some((dots.get(k)?, lane.points.get(k)?.1)));
     if let Some((at, v)) = shown {
@@ -983,7 +989,7 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     } else if let Some(at) = hover {
         // A point would come here.
         let now = lane.at(scale.second(at.x));
-        p.circle(pos2(at.x, y(now)), 3.8, DARK, Stroke::new(1.5, CABLE));
+        p.circle(pos2(at.x, y(now)), 3.8, SCREEN, Stroke::new(1.5, CABLE));
         read(&p, at, knob.name, knob.value(now));
     }
 }
@@ -1020,9 +1026,9 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     let ink = layer.marks.last().map(|m| m.mark.settings.ink.on(app.drawing.paper));
     let active = i == app.drawing.active;
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    p.rect_filled(r, 0.0, if active { CHOSEN } else { HEADER });
+    p.rect_filled(r, 0.0, if active { skin().chosen } else { skin().head });
     if active {
-        p.rect_filled(r.with_max_x(r.left() + 3.0), 0.0, GOLD);
+        p.rect_filled(r.with_max_x(r.left() + 3.0), 0.0, skin().gold);
     }
     let title = r.with_max_y(r.top() + FOLDED - 1.0);
     let hit = ui.interact(title, Id::unique("track").with(i), Sense::click());
@@ -1038,7 +1044,7 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     } else {
         [vec2(-4.0, -2.5), vec2(4.0, -2.5), vec2(0.0, 3.5)]
     };
-    let shade = if turn.hovered() { Color32::WHITE } else { DIM };
+    let shade = if turn.hovered() { skin().lit } else { skin().dim };
     p.add(Shape::convex_polygon(tip.map(|v| c + v).to_vec(), shade, Stroke::NONE));
     if turn.clicked() && !app.arrange.folded.remove(&i) {
         app.arrange.folded.insert(i);
@@ -1046,9 +1052,9 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     // A drop of its ink.
     if let Some([red, green, blue]) = ink {
         let ink = Color32::from_rgb(red, green, blue);
-        p.circle(pos2(title.left() + 30.0, middle), 4.5, ink, Stroke::new(1.0, DIM));
+        p.circle(pos2(title.left() + 30.0, middle), 4.5, ink, Stroke::new(1.0, skin().dim));
     }
-    let shade = if visible { Color32::from_gray(238) } else { DIM };
+    let shade = if visible { skin().words } else { skin().dim };
     let words = p.with_clip_rect(title.with_max_x(title.right() - 56.0).intersect(p.clip_rect()));
     let at = pos2(title.left() + 41.0, middle);
     words.text(at, Align2::LEFT_CENTER, &name, font(12.5), shade);
@@ -1056,7 +1062,7 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     let spot = |x: f32| Rect::from_center_size(pos2(title.right() - x, middle), vec2(22.0, 20.0));
     let eye = ui.interact(spot(15.0), Id::unique("track eye").with(i), Sense::click());
     let picture = if visible { icons::eye } else { icons::shut };
-    let shade = if eye.hovered() { Color32::WHITE } else { shade };
+    let shade = if eye.hovered() { skin().lit } else { shade };
     picture(&p, Rect::from_center_size(spot(15.0).center(), vec2(16.0, 16.0)), shade);
     if eye.on_hover_text("Show or hide the layer. Alt: only this one").clicked() {
         app.remember();
@@ -1070,9 +1076,9 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     let patch = ui.interact(spot(39.0), Id::unique("track patch").with(i), Sense::click());
     // Blue as its cables when some knob of it follows a line.
     let shade = match (patch.hovered(), automated) {
-        (true, _) => Color32::WHITE,
+        (true, _) => skin().lit,
         (false, true) => CABLE,
-        (false, false) => DIM,
+        (false, false) => skin().dim,
     };
     icons::cables(&p, Rect::from_center_size(spot(39.0).center(), vec2(17.0, 17.0)), shade);
     if patch.on_hover_text("Open its patch in the rack (Space comes back)").clicked() {
@@ -1089,8 +1095,8 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     choosers(app, ui, i, first, if lined { second.with_max_x(clear.left() - 3.0) } else { second });
     if lined {
         let hit = ui.interact(clear, Id::unique("track clear").with(i), Sense::click());
-        p.rect_filled(clear, 4.0, if hit.hovered() { PRESSED } else { FIELD });
-        icons::clear(&p, clear.shrink(6.0), PALE);
+        p.rect_filled(clear, 4.0, if hit.hovered() { PRESSED } else { skin().key });
+        icons::clear(&p, clear.shrink(6.0), skin().words);
         let hint = "Remove this line: the knob rests where the patch has it";
         if hit.on_hover_text(hint).clicked() {
             app.remember();
@@ -1183,7 +1189,7 @@ fn show_sound(app: &mut App, ui: &Ui, area: Rect, time: Rect, scale: &Scale) {
     };
     let lane = Rect::from_x_y_ranges(time.x_range(), area.top() + 1.0..=area.bottom());
     let p = ui.painter().with_clip_rect(area);
-    p.rect_filled(area.with_min_y(area.top() + 1.0), 0.0, DARK);
+    p.rect_filled(area.with_min_y(area.top() + 1.0), 0.0, skin().tabs);
     let end = scale.x(app.length).min(lane.right());
     let part = outline.len() as f32 / track.seconds();
     let (mut x, middle) = (lane.left() + 0.5, lane.center().y);
@@ -1191,14 +1197,14 @@ fn show_sound(app: &mut App, ui: &Ui, area: Rect, time: Rect, scale: &Scale) {
         let at = excerpt.at(scale.second(x));
         let v = outline.get((at * part) as usize).copied().unwrap_or(0.0);
         let half = 0.5 + v * (lane.height() / 2.0 - 3.0);
-        p.vline(x, middle - half..=middle + half, Stroke::new(1.0, DIM));
+        p.vline(x, middle - half..=middle + half, Stroke::new(1.0, skin().dim));
         x += 1.0;
     }
     let at = pos2(area.left() + 41.0, area.center().y);
     let note = Rect::from_center_size(pos2(area.left() + 24.0, at.y), vec2(17.0, 17.0));
-    icons::note(&p, note, PALE);
+    icons::note(&p, note, skin().words);
     let name: String = track.name.chars().take(24).collect();
-    p.text(at, Align2::LEFT_CENTER, name, font(11.5), PALE);
+    p.text(at, Align2::LEFT_CENTER, name, font(11.5), skin().words);
 }
 
 /// The clips of a layer, which has some of its own from now on.
@@ -1336,13 +1342,13 @@ fn font(size: f32) -> FontId {
 }
 
 fn words(ui: &mut Ui, text: &str) {
-    let text = eframe::egui::RichText::new(text).size(11.5).color(PALE);
+    let text = eframe::egui::RichText::new(text).size(11.5).color(skin().words);
     ui.add(eframe::egui::Label::new(text).selectable(false).truncate());
 }
 
 /// A button of the head.
 fn push(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let words = ui.painter().layout_no_wrap(text.into(), font(11.5), PALE);
+    let words = ui.painter().layout_no_wrap(text.into(), font(11.5), skin().words);
     let (r, hit) = ui.allocate_exact_size(vec2(words.size().x + 16.0, 21.0), Sense::click());
     plate(ui, r, &hit, text, on);
     hit
@@ -1355,8 +1361,8 @@ fn button(ui: &Ui, r: Rect, text: &str) -> Response {
 }
 
 fn plate(ui: &Ui, r: Rect, hit: &Response, text: &str, on: bool) {
-    let fill = if on || hit.hovered() { PRESSED } else { FIELD };
-    let ink = if on { Color32::WHITE } else { Color32::from_gray(232) };
+    let fill = if on || hit.hovered() { PRESSED } else { skin().key };
+    let ink = if on || hit.hovered() { Color32::WHITE } else { skin().words };
     ui.painter().rect_filled(r, 4.0, fill);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, font(11.5), ink);
 }
@@ -1365,17 +1371,17 @@ fn plate(ui: &Ui, r: Rect, hit: &Response, text: &str, on: bool) {
 fn field(ui: &Ui, r: Rect, sign: Option<Icon>, text: &str, plugged: bool, id: Id) -> Response {
     let hit = ui.interact(r, id, Sense::click());
     let p = ui.painter();
-    p.rect_filled(r, 4.0, if hit.hovered() { PRESSED } else { FIELD });
+    p.rect_filled(r, 4.0, if hit.hovered() { PRESSED } else { skin().key });
     let c = pos2(r.left() + 13.0, r.center().y);
     if let Some(sign) = sign {
-        sign(p, Rect::from_center_size(c, vec2(15.0, 15.0)), PALE);
+        sign(p, Rect::from_center_size(c, vec2(15.0, 15.0)), skin().words);
     } else {
-        p.circle(c, 4.4, DARK, Stroke::new(2.0, if plugged { CABLE } else { DIM }));
+        p.circle(c, 4.4, SCREEN, Stroke::new(2.0, if plugged { CABLE } else { skin().dim }));
     }
-    let ink = Color32::from_gray(235);
+    let ink = if hit.hovered() { Color32::WHITE } else { skin().words };
     p.text(pos2(r.left() + 27.0, r.center().y), Align2::LEFT_CENTER, text, font(11.5), ink);
     let c = pos2(r.right() - 11.0, r.center().y);
     let tip = [vec2(-3.5, -2.0), vec2(3.5, -2.0), vec2(0.0, 3.0)].map(|v| c + v);
-    p.add(Shape::convex_polygon(tip.to_vec(), DIM, Stroke::NONE));
+    p.add(Shape::convex_polygon(tip.to_vec(), skin().dim, Stroke::NONE));
     hit
 }

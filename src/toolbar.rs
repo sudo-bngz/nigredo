@@ -16,18 +16,11 @@ use crate::app::{App, Next};
 use crate::icons::{self, Icon};
 use crate::music::{Music, OUTLINE};
 use crate::sheet::{SHEETS, Sheet};
+use crate::theme::{self, PRESSED, skin};
 
 pub const COMMAND: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
 const ROW: f32 = 58.0;
 const STRIP: f32 = 26.0;
-
-pub const TEXT: Color32 = Color32::from_rgb(24, 24, 24);
-pub const FAINT: Color32 = Color32::from_rgb(125, 125, 125);
-const EDGE: Color32 = Color32::from_rgb(140, 140, 140);
-const TOP: Color32 = Color32::from_rgb(238, 238, 238);
-const BOTTOM: Color32 = Color32::from_rgb(204, 204, 204);
-const ALERT: Color32 = Color32::from_rgb(170, 40, 30);
-pub const PRESSED: Color32 = Color32::from_rgb(104, 118, 136);
 
 /// What the menus list: the tool, its icon, its name and its key.
 pub const TOOLS: [(Tool, Icon, &str, &str); 10] = [
@@ -117,9 +110,9 @@ pub fn show(app: &mut App, ui: &mut Ui, canvas: Rect) -> f32 {
     let (places, lines) = arrange(ui, &units, canvas.width() - 24.0);
     let strip = Rect::from_min_size(row.left_bottom(), vec2(canvas.width(), lines as f32 * STRIP));
     ui.painter().add(gradient(row));
-    ui.painter().rect_filled(strip, 0.0, Color32::from_rgb(222, 222, 222));
+    ui.painter().rect_filled(strip, 0.0, skin().strip);
     for y in [row.bottom(), strip.bottom()] {
-        ui.painter().hline(canvas.x_range(), y, Stroke::new(1.0, EDGE));
+        ui.painter().hline(canvas.x_range(), y, Stroke::new(1.0, skin().edge));
     }
     let left = Layout::left_to_right(Align::Center);
     ui.scope_builder(UiBuilder::new().max_rect(row.shrink2(vec2(8.0, 0.0))).layout(left), |ui| {
@@ -317,7 +310,18 @@ fn buttons(app: &mut App, ui: &mut Ui) {
         if button(ui, "Help", false, icons::help).on_hover_text("H").clicked() {
             app.help = !app.help;
         }
-        label(ui, &format!("Seed {}", app.drawing.seed));
+        let (name, icon, hint): (_, Icon, _) = if theme::is_light() {
+            ("Dark", icons::moon, "Put the lights out")
+        } else {
+            ("Light", icons::sun, "Put the lights on")
+        };
+        if button(ui, name, false, icon).on_hover_text(hint).clicked() {
+            theme::switch(ui.ctx());
+        }
+        // The first to go in a narrow window.
+        if ui.available_width() > 86.0 {
+            label(ui, &format!("Seed {}", app.drawing.seed));
+        }
     });
 }
 
@@ -412,7 +416,13 @@ fn film_options(app: &mut App, ui: &mut Ui) {
     }
     let time = format!("{:.1} s", film.now);
     let (r, _) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::hover());
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, time, FontId::proportional(11.5), TEXT);
+    ui.painter().text(
+        r.left_center(),
+        Align2::LEFT_CENTER,
+        time,
+        FontId::proportional(11.5),
+        skin().text,
+    );
     if app.drawing.excerpt.is_some() {
         // The music decides, in bars.
         bars_menu(app, ui);
@@ -460,7 +470,7 @@ fn patch_options(app: &mut App, ui: &mut Ui) {
 }
 
 pub fn link(ui: &mut Ui, text: &str) -> Response {
-    let text = RichText::new(text).size(11.5).color(PRESSED).underline();
+    let text = RichText::new(text).size(11.5).color(skin().link).underline();
     ui.add(Label::new(text).selectable(false).sense(Sense::click()))
 }
 
@@ -560,17 +570,17 @@ fn music_options(app: &mut App, ui: &mut Ui) {
     let long = track.seconds();
     let x = |s: f32| r.left() + r.width() * (s / long).clamp(0.0, 1.0);
     let p = ui.painter();
-    p.rect_filled(r, 2.0, Color32::from_gray(205));
+    p.rect_filled(r, 2.0, skin().field);
     let window = Rect::from_x_y_ranges(x(excerpt.from)..=x(excerpt.from + app.length), r.y_range());
-    p.rect_filled(window, 2.0, Color32::from_gray(150));
+    p.rect_filled(window, 2.0, skin().hover);
     for (i, v) in app.music.outline.iter().enumerate() {
         let half = 0.5 + v * 8.5;
         let at = r.left() + i as f32 + 0.5;
-        let ink = if window.x_range().contains(at) { Color32::BLACK } else { PRESSED };
+        let ink = if window.x_range().contains(at) { skin().text } else { skin().faint };
         p.vline(at, r.center().y - half..=r.center().y + half, Stroke::new(1.0, ink));
     }
     if let Some(film) = &app.film {
-        p.vline(x(excerpt.from + film.now), r.y_range(), Stroke::new(1.5, ALERT));
+        p.vline(x(excerpt.from + film.now), r.y_range(), Stroke::new(1.5, skin().alert));
     }
     if hit.is_pointer_button_down_on()
         && let Some(at) = hit.interact_pointer_pos()
@@ -588,14 +598,14 @@ fn music_options(app: &mut App, ui: &mut Ui) {
     label(ui, "Volume");
     slider(ui, 60.0, &mut app.music.volume, 0.0..=1.0);
     if let Some(problem) = app.music.problem() {
-        ui.add(Label::new(RichText::new(problem).size(11.5).color(ALERT)).truncate());
+        ui.add(Label::new(RichText::new(problem).size(11.5).color(skin().alert)).truncate());
     }
 }
 
 fn input_options(app: &mut App, ui: &mut Ui) {
     let name = app.input.clone().unwrap_or_else(|| "Default input".into());
     let button = ui.add(
-        Label::new(RichText::new(format!("{name} \u{23f7}")).size(11.5).color(TEXT))
+        Label::new(RichText::new(format!("{name} \u{23f7}")).size(11.5).color(skin().text))
             .selectable(false)
             .sense(Sense::click()),
     );
@@ -616,11 +626,11 @@ fn input_options(app: &mut App, ui: &mut Ui) {
         }
     });
     if let Some(Err(problem)) = &app.ear {
-        ui.add(Label::new(RichText::new(problem).size(11.5).color(ALERT)).truncate());
+        ui.add(Label::new(RichText::new(problem).size(11.5).color(skin().alert)).truncate());
         return;
     }
     let (r, _) = ui.allocate_exact_size(vec2(70.0, 8.0), Sense::hover());
-    ui.painter().rect_filled(r, 2.0, Color32::from_gray(170));
+    ui.painter().rect_filled(r, 2.0, skin().groove);
     let full = r.with_max_x(r.left() + r.width() * app.level());
     ui.painter().rect_filled(full, 2.0, PRESSED);
     let mut stops = app.gain.log2();
@@ -630,18 +640,18 @@ fn input_options(app: &mut App, ui: &mut Ui) {
 }
 
 fn title(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(RichText::new(text).size(11.5).color(TEXT).strong()).extend());
+    ui.add(Label::new(RichText::new(text).size(11.5).color(skin().text).strong()).extend());
 }
 
 pub fn label(ui: &mut Ui, text: &str) {
-    ui.add(Label::new(RichText::new(text).size(11.5).color(TEXT)).extend());
+    ui.add(Label::new(RichText::new(text).size(11.5).color(skin().text)).extend());
 }
 
 fn divider(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(9.0, ui.available_height()), Sense::hover());
     let dots = Shape::dotted_line(
         &[r.center_top() + vec2(0.0, 5.0), r.center_bottom() - vec2(0.0, 5.0)],
-        Color32::from_gray(130),
+        skin().edge,
         3.0,
         0.6,
     );
@@ -650,28 +660,28 @@ fn divider(ui: &mut Ui) {
 
 /// An icon over its name, with an arrow when it opens a menu.
 fn button(ui: &mut Ui, name: &str, menu: bool, icon: impl Fn(&Painter, Rect, Color32)) -> Response {
-    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.0), TEXT);
+    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(12.0), skin().text);
     let size = vec2(text.size().x.max(34.0) + 12.0, ROW - 6.0);
     let (r, response) = ui.allocate_exact_size(size, Sense::click());
     if response.is_pointer_button_down_on()
         || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response))
     {
-        ui.painter().rect_filled(r, 4.0, Color32::from_black_alpha(40));
+        ui.painter().rect_filled(r, 4.0, (skin().veil)(40));
     } else if response.hovered() {
-        ui.painter().rect_filled(r, 4.0, Color32::from_black_alpha(14));
+        ui.painter().rect_filled(r, 4.0, (skin().veil)(14));
     }
     let middle = pos2(r.center().x, r.top() + 18.0);
-    icon(ui.painter(), Rect::from_center_size(middle, Vec2::splat(24.0)), TEXT);
+    icon(ui.painter(), Rect::from_center_size(middle, Vec2::splat(24.0)), skin().text);
     if menu {
         let tip = middle + vec2(19.0, 9.0);
         ui.painter().add(Shape::convex_polygon(
             vec![tip + vec2(-3.0, -4.0), tip + vec2(3.0, -4.0), tip],
-            TEXT,
+            skin().text,
             Stroke::NONE,
         ));
     }
     let at = pos2(r.center().x - text.size().x / 2.0, r.bottom() - text.size().y - 3.0);
-    ui.painter().galley(at, text, TEXT);
+    ui.painter().galley(at, text, skin().text);
     response
 }
 
@@ -683,7 +693,7 @@ fn field(ui: &mut Ui, name: &str, width: f32, inner: f32, control: impl FnOnce(&
     // A child, not a scope: a scope would move the row's cursor back inside.
     control(&mut ui.new_child(UiBuilder::new().max_rect(place).layout(layout).id_salt(name)));
     let at = pos2(r.center().x, r.bottom() - 3.0);
-    ui.painter().text(at, Align2::CENTER_BOTTOM, name, FontId::proportional(12.0), TEXT);
+    ui.painter().text(at, Align2::CENTER_BOTTOM, name, FontId::proportional(12.0), skin().text);
 }
 
 fn stepper(ui: &mut Ui, value: &mut f32) {
@@ -693,27 +703,27 @@ fn stepper(ui: &mut Ui, value: &mut f32) {
     ui.painter().rect(
         r,
         0.0,
-        Color32::WHITE,
-        Stroke::new(1.0, EDGE),
+        skin().field,
+        Stroke::new(1.0, skin().edge),
         eframe::egui::StrokeKind::Inside,
     );
     let right = r.right_center() - vec2(5.0, 0.0);
     let number = format!("{:.0}", value.round());
-    ui.painter().text(right, Align2::RIGHT_CENTER, number, FontId::proportional(13.0), TEXT);
+    ui.painter().text(right, Align2::RIGHT_CENTER, number, FontId::proportional(13.0), skin().text);
 
     let (r, click) = ui.allocate_exact_size(vec2(14.0, 22.0), Sense::click());
     ui.painter().rect(
         r,
         6.0,
-        Color32::from_gray(248),
-        Stroke::new(1.0, EDGE),
+        skin().button,
+        Stroke::new(1.0, skin().edge),
         eframe::egui::StrokeKind::Inside,
     );
     for up in [-1.0, 1.0] {
         let c = r.center() + vec2(0.0, up * 5.0);
         let arrow =
             vec![c + vec2(-3.0, -up * 1.5), c + vec2(3.0, -up * 1.5), c + vec2(0.0, up * 2.5)];
-        ui.painter().add(Shape::convex_polygon(arrow, TEXT, Stroke::NONE));
+        ui.painter().add(Shape::convex_polygon(arrow, skin().text, Stroke::NONE));
     }
     if click.clicked()
         && let Some(p) = click.interact_pointer_pos()
@@ -736,18 +746,13 @@ pub fn slider(ui: &mut Ui, width: f32, value: &mut f32, range: std::ops::RangeIn
     ui.painter().rect(
         rail,
         1.5,
-        Color32::from_gray(170),
-        Stroke::new(0.5, EDGE),
+        skin().groove,
+        Stroke::new(0.5, skin().edge),
         eframe::egui::StrokeKind::Outside,
     );
     let x = track.min + track.span() * ((*value - low) / (high - low)).clamp(0.0, 1.0);
-    let knob = if response.dragged() { Color32::from_gray(215) } else { Color32::from_gray(250) };
-    ui.painter().circle(
-        pos2(x, r.center().y),
-        6.0,
-        knob,
-        Stroke::new(1.0, Color32::from_gray(100)),
-    );
+    let knob = if response.dragged() { skin().held } else { skin().handle };
+    ui.painter().circle(pos2(x, r.center().y), 6.0, knob, Stroke::new(1.0, skin().edge));
 }
 
 /// A slider over whole numbers that shows its value.
@@ -761,38 +766,44 @@ fn count(ui: &mut Ui, value: &mut u32, low: u32, high: u32) {
 /// One of a few small exclusive buttons in the strip.
 fn choice(ui: &mut Ui, on: bool, icon: impl Fn(&Painter, Rect, Color32)) -> Response {
     let (r, response) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::click());
-    let (fill, ink) = if on { (PRESSED, Color32::WHITE) } else { (Color32::from_gray(240), TEXT) };
-    ui.painter().rect(r, 2.0, fill, Stroke::new(1.0, EDGE), eframe::egui::StrokeKind::Inside);
+    let (fill, ink) = if on { (PRESSED, Color32::WHITE) } else { (skin().button, skin().text) };
+    ui.painter().rect(
+        r,
+        2.0,
+        fill,
+        Stroke::new(1.0, skin().edge),
+        eframe::egui::StrokeKind::Inside,
+    );
     icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(16.0)), ink);
     response
 }
 
 pub fn menu_frame() -> Frame {
-    Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(242, 242, 242, 248))
-        .stroke(Stroke::new(1.0, EDGE))
-        .shadow(eframe::egui::Shadow {
+    Frame::new().fill(skin().menu).stroke(Stroke::new(1.0, skin().edge)).shadow(
+        eframe::egui::Shadow {
             offset: [0, 4],
             blur: 12,
             spread: 0,
             color: Color32::from_black_alpha(70),
-        })
+        },
+    )
 }
 
 /// A line of a menu. `on` is `None` when there is nothing to be on or off.
 pub fn item(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: Option<bool>) -> Response {
     let font = FontId::proportional(12.5);
-    let text = ui.painter().layout_no_wrap(name.into(), font.clone(), TEXT);
+    let text = ui.painter().layout_no_wrap(name.into(), font.clone(), skin().text);
     // A key on the right, or a few words, which make for a denser list.
     let words = key.len() > 1;
     let small = FontId::proportional(if words { 11.0 } else { 12.5 });
-    let hint = ui.painter().layout_no_wrap(key.into(), small, FAINT);
+    let hint = ui.painter().layout_no_wrap(key.into(), small, skin().faint);
     let least = if words { 290.0 } else { 190.0 };
     let wide = text.size().x + hint.size().x + 84.0;
     let size = vec2(wide.max(least), if words { 27.0 } else { 32.0 });
     let (r, response) = ui.allocate_exact_size(size, Sense::click());
     let lit = response.hovered();
-    let (ink, faint) = if lit { (Color32::WHITE, Color32::WHITE) } else { (TEXT, FAINT) };
+    let (ink, faint) =
+        if lit { (Color32::WHITE, Color32::WHITE) } else { (skin().text, skin().faint) };
     if lit {
         ui.painter().rect_filled(r, 0.0, PRESSED);
     }
@@ -818,10 +829,10 @@ pub fn item(ui: &mut Ui, icon: Icon, name: &str, key: &str, on: Option<bool>) ->
 fn gradient(r: Rect) -> Mesh {
     let mut mesh = Mesh::default();
     let corners: [(Pos2, Color32); 4] = [
-        (r.left_top(), TOP),
-        (r.right_top(), TOP),
-        (r.right_bottom(), BOTTOM),
-        (r.left_bottom(), BOTTOM),
+        (r.left_top(), skin().top),
+        (r.right_top(), skin().top),
+        (r.right_bottom(), skin().bottom),
+        (r.left_bottom(), skin().bottom),
     ];
     for (at, colour) in corners {
         mesh.colored_vertex(at, colour);
