@@ -346,7 +346,8 @@ impl Stage {
     fn shoot(&self, clock: Clock, wet: Option<&Mark>) -> Pixmap {
         let mut frame = self.ground.clone();
         let clock = if self.fixed { self.drawing.clock } else { clock };
-        let scene = self.drawing.scene(clock);
+        let mut scene = self.drawing.scene(clock);
+        scene.plays |= !self.fixed;
         let (width, height) = (frame.width() as usize, frame.height() as usize);
         let sheet = (width as f32 / self.view.scale, height as f32 / self.view.scale);
         let middle = pt(self.view.origin.x + sheet.0 / 2.0, self.view.origin.y + sheet.1 / 2.0);

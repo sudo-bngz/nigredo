@@ -5,7 +5,7 @@ use nigredo::film::Stage;
 use nigredo::geometry::pt;
 use nigredo::patch::{Input, Kind, PRESETS};
 use nigredo::render::View;
-use nigredo::{Clock, Drawing, Ink, Mark, Patch, Sample, Scene, Settings, Shape};
+use nigredo::{Again, Clock, Drawing, Ink, Mark, Patch, Sample, Scene, Settings, Shape};
 
 /// Puts these marks in place of the others.
 fn fill(d: &mut Drawing, marks: Vec<Mark>) {
@@ -23,11 +23,14 @@ fn mark(patch: Option<Patch>, y: f32) -> Mark {
         })
         .collect();
     let settings = Settings { ink: Ink::Colour([200, 60, 30]), size: 12.0, ..Settings::default() };
-    Mark { settings, patch: patch.map(Arc::new), samples, centre: pt(150.0, 100.0) }
+    Mark { settings, patch: patch.map(Arc::new), samples, centre: pt(150.0, 100.0), again: None }
 }
 
 fn at(m: &Mark, now: f32) -> Vec<Shape> {
-    m.expand_at(Scene { seed: 5, clock: Clock { now, length: 4.0 }, excerpt: None }, 0)
+    m.expand_at(
+        Scene { seed: 5, clock: Clock { now, length: 4.0 }, excerpt: None, plays: false },
+        0,
+    )
 }
 
 /// How far the points of two versions are from each other, at the most.
@@ -207,4 +210,29 @@ fn still_marks_over_a_moving_one_are_kept_as_they_are() {
             assert!(most <= Some(4), "{most:?} at {now}");
         }
     }
+}
+
+#[test]
+fn a_mark_that_loops_goes_round_in_the_film_and_is_whole_at_rest() {
+    let mut d = Drawing::with_seed(2);
+    let again = Again { at: 0.5, pace: 0.25, times: 1, fades: Some(0.05), pass: 1 };
+    let plain = mark(None, 90.0);
+    d.draw(Mark { again: Some(again), ..plain.clone() });
+    assert!(d.moves());
+    let view = View::sheet(d.paper, 1.0);
+    let ink = |p: &tiny_skia::Pixmap| {
+        let paper = p.data()[..4].to_vec();
+        p.data().as_chunks::<4>().0.iter().filter(|q| **q != paper[..]).count()
+    };
+    let stage = Stage::new(Arc::new(d.clone()), view, 300, 200, false).unwrap();
+    let at = |now| ink(&stage.frame(Clock { now, length: 4.0 }, None));
+    let lasts = plain.lasts();
+    let (early, whole) = (at(2.0 + lasts * 0.4), at(2.0 + lasts));
+    assert_eq!(at(1.0), 0);
+    assert!(early > 0 && early < whole, "{early} {whole}");
+    let mut still = Drawing::with_seed(2);
+    still.draw(plain);
+    let rest = |d: &Drawing| Stage::still(d, &view, 300, 200).unwrap();
+    assert_eq!(rest(&d).data(), rest(&still).data());
+    assert_eq!(ink(&rest(&d)), whole);
 }

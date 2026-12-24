@@ -146,6 +146,48 @@ pub struct Mark {
     /// Where the mirrors cross. Kept with the mark, so resizing the window
     /// later does not move its reflections.
     pub centre: Point,
+    /// When it draws itself again as the film goes, or `None` for a mark that stays.
+    pub again: Option<Again>,
+}
+
+/// A gesture that comes back at its time in the loop. Times are shares of the loop,
+/// so that it stays with the music whatever the tempo.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Again {
+    /// When it begins.
+    pub at: f32,
+    /// How much of the loop goes by in a second of the hand.
+    pub pace: f32,
+    /// How many times it comes in a loop.
+    pub times: u32,
+    /// How long it takes to fade once it is whole, or `None` to stay until it begins
+    /// again.
+    pub fades: Option<f32>,
+    /// Gestures of the same turn have the same number.
+    pub pass: u32,
+}
+
+impl Again {
+    /// What is seen at this moment, from 0 to 1, of a gesture that takes this many
+    /// seconds: how many of them were drawn, and how much ink is left. A long one
+    /// can begin again before it ends.
+    fn seen(&self, now: f32, lasts: f32) -> Vec<(f32, f32)> {
+        let every = 1.0 / self.times.max(1) as f32;
+        let age = (now - self.at).rem_euclid(every);
+        let whole = lasts * self.pace;
+        let Some(fades) = self.fades else {
+            return vec![(age / self.pace, 1.0)];
+        };
+        let fades = fades.max(1e-4);
+        let turns = (0..64).map(|k| age + k as f32 * every);
+        let turns = turns.take_while(|age| *age < whole + fades);
+        let mut out: Vec<(f32, f32)> = turns
+            .map(|age| (age / self.pace, 1.0 - ((age - whole) / fades).clamp(0.0, 1.0)))
+            .collect();
+        // The latest over the others.
+        out.reverse();
+        out
+    }
 }
 
 /// Contours painted together, in one ink.
@@ -197,7 +239,7 @@ impl Shape {
 impl Mark {
     /// `index` is the position of the mark in the drawing.
     pub fn expand(&self, seed: u64, index: usize) -> Vec<Shape> {
-        self.expand_at(Scene { seed, clock: Clock::default(), excerpt: None }, index)
+        self.expand_at(Scene { seed, clock: Clock::default(), excerpt: None, plays: false }, index)
     }
 
     /// The same in the film.
@@ -212,6 +254,16 @@ impl Mark {
 
     /// The same with some knobs elsewhere than the patch has them.
     pub fn expand_turned(&self, scene: Scene, index: usize, turned: &[Turned]) -> Vec<Shape> {
+        if let Some(again) = self.again.filter(|_| scene.plays) {
+            let now = scene.clock.now / scene.clock.length.max(1e-3);
+            let mut out = Vec::new();
+            for (seconds, ink) in again.seen(now, self.lasts()) {
+                let mut part = Self { again: None, ..self.first(seconds) };
+                part.settings.opacity *= ink;
+                out.extend(part.expand_turned(scene, index, turned));
+            }
+            return out;
+        }
         let s = &self.settings;
         let env = Env {
             ink: s.ink,
@@ -247,9 +299,51 @@ impl Mark {
 
     /// Whether it changes as the clock runs.
     pub fn moves(&self) -> bool {
+        if self.again.is_some() {
+            return true;
+        }
         match &self.patch {
             Some(patch) => patch.moves(),
             None => Patch::from_settings(&self.settings).moves(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Half a second of the hand, from the quarter of a loop of four seconds.
+    fn again(times: u32, fades: Option<f32>) -> Again {
+        Again { at: 0.25, pace: 0.25, times, fades, pass: 1 }
+    }
+
+    fn near(a: &[(f32, f32)], b: &[(f32, f32)]) {
+        let same = |((a, x), (b, y)): (&(f32, f32), &(f32, f32))| {
+            (a - b).abs() < 1e-3 && (x - y).abs() < 1e-3
+        };
+        assert!(a.len() == b.len() && a.iter().zip(b).all(same), "{a:?} and {b:?}");
+    }
+
+    #[test]
+    fn a_gesture_comes_back_at_its_time() {
+        // It stays until it begins again.
+        near(&again(1, None).seen(0.25, 0.5), &[(0.0, 1.0)]);
+        near(&again(1, None).seen(0.3, 0.5), &[(0.2, 1.0)]);
+        near(&again(1, None).seen(0.2, 0.5), &[(3.8, 1.0)]);
+        // It fades in an eighth of the loop, half a second.
+        let fades = again(1, Some(0.125));
+        near(&fades.seen(0.375, 0.5), &[(0.5, 1.0)]);
+        near(&fades.seen(0.4375, 0.5), &[(0.75, 0.5)]);
+        near(&fades.seen(0.6, 0.5), &[]);
+        near(&fades.seen(0.1, 0.5), &[]);
+        // Four times in a loop, a beat apart.
+        near(&again(4, Some(0.125)).seen(0.8, 0.5), &[(0.2, 1.0)]);
+    }
+
+    #[test]
+    fn a_long_gesture_begins_again_before_it_ends() {
+        // Three seconds of the hand, every two.
+        near(&again(2, Some(0.125)).seen(0.35, 3.0), &[(2.4, 1.0), (0.4, 1.0)]);
     }
 }

@@ -27,6 +27,6 @@ pub mod track;
 pub use drawing::{Clock, Drawing, Scene};
 pub use effect::{Effect, Filter};
 pub use layer::{Blend, Group, Layer, Placed};
-pub use mark::{Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
+pub use mark::{Again, Colour, Ink, Mark, Mirror, Sample, Settings, Shape, Tool};
 pub use patch::Patch;
 pub use timeline::{Clip, Lane, Side, Target, Transition, Way};

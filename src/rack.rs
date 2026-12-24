@@ -892,7 +892,8 @@ fn colour_of(patch: &Patch, jack: Jack) -> Color32 {
 }
 
 fn read(patch: &Patch, from: (u32, u8), at: &[Station], live: &Live) -> Vec<f32> {
-    let scene = Scene { seed: live.seed, clock: live.clock, excerpt: live.excerpt.as_ref() };
+    let scene =
+        Scene { seed: live.seed, clock: live.clock, excerpt: live.excerpt.as_ref(), plays: false };
     patch::read_control(patch, from, at, 0.0, scene)
 }
 

@@ -19,6 +19,7 @@ fn mark(patch: Patch) -> Mark {
         patch: Some(Arc::new(patch)),
         samples,
         centre: pt(300.0, 200.0),
+        again: None,
     }
 }
 
@@ -179,7 +180,7 @@ fn presets_and_files_survive_the_trip() {
         let mark = mark(p);
         let at = |now| {
             let clock = Clock { now, length: 8.0 };
-            mark.expand_at(Scene { seed: 3, clock, excerpt: Some(&groove) }, 0)
+            mark.expand_at(Scene { seed: 3, clock, excerpt: Some(&groove), plays: false }, 0)
         };
         assert_ne!(at(0.02), at(0.4), "{name} does not move");
         if *family == Family::Motion {

@@ -51,6 +51,9 @@ pub struct Scene<'a> {
     pub seed: u64,
     pub clock: Clock,
     pub excerpt: Option<&'a Excerpt>,
+    /// The film goes: gestures that loop are where they are at this moment. At rest
+    /// they are whole.
+    pub plays: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -97,7 +100,7 @@ impl Drawing {
     }
 
     pub fn scene(&self, clock: Clock) -> Scene<'_> {
-        Scene { seed: self.seed, clock, excerpt: self.excerpt.as_ref() }
+        Scene { seed: self.seed, clock, excerpt: self.excerpt.as_ref(), plays: self.plays }
     }
 
     /// Adds a mark to the layer being drawn on.
@@ -209,6 +212,21 @@ impl Drawing {
         }
         self.tidy_groups();
         id
+    }
+
+    /// Whether it is what `old` was, with more marks after those of each layer.
+    pub fn follows(&self, old: &Self) -> bool {
+        let shorter = |(l, o): (&Layer, &Layer)| o.marks.len() <= l.marks.len();
+        if self.layers.len() != old.layers.len()
+            || !self.layers.iter().zip(&old.layers).all(shorter)
+        {
+            return false;
+        }
+        let mut then = self.clone();
+        for (l, o) in then.layers.iter_mut().zip(&old.layers) {
+            l.marks.truncate(o.marks.len());
+        }
+        then.is_same(old)
     }
 
     /// The very same drawing, if only the moment is another. Marks are compared

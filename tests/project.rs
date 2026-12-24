@@ -8,7 +8,9 @@ use nigredo::live::{Pad, Scene};
 use nigredo::patch::PRESETS;
 use nigredo::project::{Cue, Hand, Paper, Project, Stand, Version};
 use nigredo::render::View;
-use nigredo::{Blend, Clock, Drawing, Group, Ink, Layer, Mark, Patch, Sample, Settings, Tool};
+use nigredo::{
+    Again, Blend, Clock, Drawing, Group, Ink, Layer, Mark, Patch, Sample, Settings, Tool,
+};
 
 fn mark(tool: Tool, patch: Option<Arc<Patch>>, y: f32) -> Mark {
     let samples = (0..70)
@@ -20,7 +22,7 @@ fn mark(tool: Tool, patch: Option<Arc<Patch>>, y: f32) -> Mark {
         })
         .collect();
     let settings = Settings { tool, size: 17.3, chaos: 0.7, folds: 3, ..Settings::default() };
-    Mark { settings, patch, samples, centre: pt(150.5, 99.25) }
+    Mark { settings, patch, samples, centre: pt(150.5, 99.25), again: None }
 }
 
 fn project() -> Project {
@@ -42,6 +44,8 @@ fn project() -> Project {
     d.layers[0].marks.remove(0);
     d.layers[1].marks[0].maker = Some(7);
     d.clock = Clock { now: 0.0, length: 7.742 };
+    let again = Again { at: 0.25, pace: 0.1, times: 4, fades: Some(0.2), pass: 3 };
+    Arc::make_mut(&mut d.layers[0].marks[0].mark).again = Some(again);
     d.number_layers();
     d.scenes = vec![Scene { name: "Intro".into(), pads: vec![Pad::Layer(2), Pad::Group(9)] }];
     Project {
@@ -82,6 +86,7 @@ fn a_file_brings_the_same_drawing_back() {
             assert_eq!((a.id, a.maker, a.mark.settings), (b.id, b.maker, b.mark.settings));
             // To the last bit: chance would make something else of any other.
             assert_eq!((&a.mark.samples, a.mark.centre), (&b.mark.samples, b.mark.centre));
+            assert_eq!(a.mark.again, b.mark.again);
             assert_eq!(a.mark.patch, b.mark.patch);
         }
     }

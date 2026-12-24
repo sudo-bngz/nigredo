@@ -20,7 +20,7 @@ use tiny_skia::Pixmap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ink {
     Loop(Pad),
-    Sketch,
+    Sketch(Pad),
 }
 
 /// One of the pictures of the sheet, from the bottom.
@@ -469,7 +469,7 @@ impl Gpu {
         &mut self,
         paper: Colour,
         plates: &[Plate],
-        ghost: bool,
+        ghost: Option<Pad>,
         effects: &[Effect],
         lens: &Lens,
         brightness: f32,
@@ -516,9 +516,9 @@ impl Gpu {
             self.tone(tones, lens);
         }
         self.step(self.out, 0, &[brightness], 1.0, lens, None);
-        if ghost {
+        if let Some(pad) = ghost {
             let pose = Pose::resting(1.0);
-            let plate = Plate { ink: Ink::Sketch, pose, blend: Blend::Normal };
+            let plate = Plate { ink: Ink::Sketch(pad), pose, blend: Blend::Normal };
             self.lay(self.out, self.ghost, &plate, None);
         }
         // SAFETY: as in `new`. The interface sets again all that it needs, except
@@ -526,14 +526,14 @@ impl Gpu {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             gl.active_texture(glow::TEXTURE0);
-            for t in [Some(self.out), ghost.then_some(self.ghost)].into_iter().flatten() {
+            for t in [Some(self.out), ghost.map(|_| self.ghost)].into_iter().flatten() {
                 gl.bind_texture(glow::TEXTURE_2D, Some(t.texture));
                 gl.generate_mipmap(glow::TEXTURE_2D);
             }
             gl.bind_vertex_array(None);
             gl.use_program(None);
         }
-        Ok((self.out_id, if ghost { self.ghost_id } else { self.out_id }))
+        Ok((self.out_id, if ghost.is_some() { self.ghost_id } else { self.out_id }))
     }
 
     /// The mask of a transition, made small: its edge is soft.

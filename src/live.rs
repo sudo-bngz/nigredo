@@ -194,6 +194,13 @@ impl Show {
         }
     }
 
+    /// Starts without waiting, as if it had on the last beat.
+    pub fn start_now(&mut self, pad: Pad) {
+        let enter = Transition { way: Way::Cut, ..self.by };
+        let from = self.beat.floor();
+        self.runs.insert(pad, Run { from, runs: true, enter, to: None });
+    }
+
     pub fn stop(&mut self, pad: Pad) {
         let to = self.next();
         let by = self.by;
@@ -348,6 +355,16 @@ mod tests {
         s.advance(1.3);
         s.press(B);
         assert_eq!(s.pose(B).unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn a_pad_can_start_at_once_and_be_in_time() {
+        let mut s = show();
+        s.advance(2.2);
+        s.start_now(A);
+        let (pose, since) = s.pose(A).unwrap();
+        assert_eq!((s.light(A), pose), (Light::On, Pose::resting(1.0)));
+        assert!((since - 0.7).abs() < 1e-6);
     }
 
     #[test]
