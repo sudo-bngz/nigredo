@@ -73,7 +73,6 @@ jobs:
           open /Volumes/Nigredo/Nigredo.app
           sleep 12
           pgrep -x nigredo
-          screencapture -x dist/screen.png || true
 
       - if: matrix.name == 'windows'
         shell: bash
