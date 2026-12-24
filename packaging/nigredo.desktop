@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nigredo
+Comment=Sketch the shapeless first stage of an idea
+Exec=nigredo %f
+Icon=nigredo
+Terminal=false
+Categories=Graphics;2DGraphics;
+MimeType=application/x-nigredo;
+StartupWMClass=nigredo

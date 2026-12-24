@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- The margin is that of the icons of macOS. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#f7f4ee"/>
+  <circle cx="512" cy="512" r="232" fill="#1c1c1e" stroke="#deaa30" stroke-width="104"/>
+</svg>

@@ -15,7 +15,12 @@ It shares ideas with it, not code.
 **[Read the guide](https://sudo-bngz.github.io/nigredo/)**: examples step by step, every
 module, and all the presets moving.
 
-## Run
+## Install
+
+[Download it](https://github.com/sudo-bngz/nigredo/releases/latest) for macOS, Windows or
+Linux. MP4, MOV and tracks of your own also need [ffmpeg](https://ffmpeg.org).
+
+## Build it yourself
 
 ```sh
 cargo run --release
@@ -324,6 +329,17 @@ that turns it into shapes, never the shapes themselves. The same seed always giv
 the same drawing, and `r` only has to change the seed. The toolbar is a patch like
 any other (`src/patch`). The engine is a library (`src/lib.rs`) that knows nothing about
 windows.
+
+## Releases
+
+Change `version` in `Cargo.toml`, merge it, then put the same number on a tag:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+GitHub builds the program for each system (`.github/workflows/release.yml`) and makes a
+draft of the release. Try the files, then publish it.
 
 ## The guide
 

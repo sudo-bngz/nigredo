@@ -27,11 +27,12 @@ mod toolbar;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use eframe::egui::ViewportBuilder;
+use eframe::egui::{IconData, ViewportBuilder};
 use nigredo::Drawing;
 
 const USAGE: &str = "\
 Usage: nigredo [FILE] [--seed N] [--out DIR] [--track FILE]
+       nigredo --version
 
   FILE          a drawing to open
   --seed N      start from this seed instead of a random one
@@ -70,7 +71,17 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, St
     }))
 }
 
+/// The picture of the program in the lists of windows.
+fn icon() -> IconData {
+    let png = include_bytes!("../packaging/icon.png");
+    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
+}
+
 fn main() -> ExitCode {
+    if std::env::args().nth(1).is_some_and(|a| a == "--version" || a == "-V") {
+        println!("nigredo {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let Options { drawing, out, track, file } = match options(std::env::args().skip(1)) {
         Ok(Some(options)) => options,
         Ok(None) => {
@@ -85,6 +96,8 @@ fn main() -> ExitCode {
     let native = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("nigredo")
+            .with_app_id("nigredo")
+            .with_icon(icon())
             .with_inner_size([1200.0, 800.0])
             .with_min_inner_size([1160.0, 480.0]),
         ..Default::default()
