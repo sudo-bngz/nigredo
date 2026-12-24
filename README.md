@@ -114,6 +114,12 @@ set of pads under one digit. The space bar taps the tempo, `b` goes to black, an
 every beat, bar or loop, then fades or stays. Draw over them turn after turn, take the
 last turn away with backspace, or clear them all. They loop in films and exports too.
 
+Eight **knobs** move the opacity, place, size and turn of a pad, the light of the stage and
+the effects of the whole sheet, one thing or several at a time. Press **MIDI**, click a knob,
+a pad or a scene, and move something on your controller: it plays it from then on.
+
+![The knobs: one turns a pad, another moves and enlarges it, a third brings in a kaleidoscope](docs/knobs.png)
+
 ![The looper: three gestures on a layer of their own, drawn again every bar](docs/loop.png)
 
 Loops are drawn beforehand, in the background, and the graphics card lays them on

@@ -12,19 +12,22 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui, UiBuilder,
     ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
+use nigredo::dial::{DIALS, Dial, LINKS, Link, Turns};
 use nigredo::effect::Lens;
-use nigredo::geometry::{Bounds, pt};
+use nigredo::geometry::{Bounds, Point, pt};
 use nigredo::live::{Light, Pad, Scene, Show, beats};
 use nigredo::render::View;
 use nigredo::timeline::{Target, Way};
 use nigredo::{Again, Clock, Drawing, Mark, Placed};
 
 use crate::app::App;
-use crate::effects::{Subject, push};
+use crate::effects::{Subject, push, said};
 use crate::gpu::{self, Gpu, Ink, Plate};
 use crate::icons;
 use crate::layers::{Named, name_field};
 use crate::loops::{Baker, Sketcher, Take, Unpacker};
+use crate::midi::{Deed, Midi, Touch};
+use crate::rack::{arc, needle, turn};
 use crate::theme::{PRESSED, skin};
 use crate::toolbar::{item, label, menu_frame, slider};
 
@@ -126,6 +129,12 @@ pub struct Live {
     sketched: HashSet<Pad>,
     sketching: HashSet<Pad>,
     looper: Looper,
+    /// Where the hand has put the knobs, and where they are on their way there.
+    asked: Turns,
+    turns: Turns,
+    /// The knob whose menu is open, and whose knobs it shows.
+    picking: Option<(usize, Option<Source>)>,
+    midi: Midi,
     output: Option<Output>,
     black: bool,
     /// How bright it is, on the way to black or back.
@@ -148,6 +157,9 @@ const HEAD: f32 = 36.0;
 const SCENES: f32 = 36.0;
 /// How wide the looper is, beside the scenes.
 const LOOPER: f32 = 468.0;
+/// How wide the knobs are, beside the pads, and each of them.
+const KNOBS: f32 = 328.0;
+const KNOB: (f32, f32) = (78.0, 88.0);
 
 /// The keys of the pads by their place, as they are on an American keyboard.
 const KEYS: [Key; 19] = [
@@ -204,6 +216,10 @@ impl Live {
             sketched: HashSet::new(),
             sketching: HashSet::new(),
             looper: Looper { on: false, every: None, fades: Some(4.0), pass: None },
+            asked: [None; DIALS],
+            turns: [None; DIALS],
+            picking: None,
+            midi: Midi::new(),
             output: None,
             black: false,
             light: 1.0,
@@ -294,10 +310,68 @@ impl Live {
         only.layers.iter().any(|l| !l.marks.is_empty()).then_some(only)
     }
 
+    /// Brings the knobs nearer to where they are asked to be: a controller goes by
+    /// steps, which must not be seen.
+    fn glide(&mut self, d: &Drawing, seconds: f64) {
+        let share = 1.0 - (-seconds / 0.04).exp() as f32;
+        for (i, (now, asked)) in self.turns.iter_mut().zip(self.asked).enumerate() {
+            let rest = d.rest_of(i);
+            let goal = asked.or(rest).filter(|_| rest.is_some());
+            let Some((goal, from)) = goal.zip(now.or(rest)) else {
+                *now = None;
+                continue;
+            };
+            let next = from + (goal - from) * share;
+            let there = (goal - next).abs() < 5e-4;
+            *now = if there { asked } else { Some(next) };
+        }
+    }
+
+    /// A control of a controller has moved. It takes the knob when it meets it: the
+    /// picture never jumps.
+    fn turn(&mut self, d: &Drawing, i: usize, before: Option<f32>, now: f32) {
+        let Some(at) = self.asked[i].or(d.rest_of(i)) else {
+            return;
+        };
+        if meets(at, before, now) {
+            self.asked[i] = Some(now);
+        }
+    }
+
     /// How many beats a pad has played, or would have if it had begun with the clock.
     fn since(&self, pad: Pad) -> f64 {
         self.show.pose(pad).map_or(self.show.beat(), |(_, since)| since)
     }
+}
+
+/// How near a control has to be to a knob to take it.
+const NEAR: f32 = 0.04;
+
+/// Whether a control that goes from here to there meets a knob on its way.
+fn meets(knob: f32, before: Option<f32>, now: f32) -> bool {
+    let near = |v: f32| (v - knob).abs() < NEAR;
+    near(now) || before.is_some_and(|v| near(v) || (v - knob) * (now - knob) <= 0.0)
+}
+
+/// Where the knobs of a menu are.
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Pad(Pad),
+    /// An effect of the whole sheet, by its number.
+    Effect(u32),
+}
+
+/// The point of a pad that is seen at this one, while knobs move the pad: the ink
+/// comes under the hand.
+pub fn beneath(app: &App, p: Point) -> Point {
+    let Some(live) = &app.live else {
+        return p;
+    };
+    let b = app.place();
+    let size = (b.x1 - b.x0, b.y1 - b.y0);
+    let middle = pt((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+    let pose = app.drawing.held(&live.turns, under_hand(&app.drawing), 1.0);
+    pose.placement(middle, size).map_or(p, |placement| placement.undo(p))
 }
 
 /// What makes the gestures of the hand come back.
@@ -388,6 +462,7 @@ impl App {
 
     /// Computes what is on stage at this moment.
     pub fn perform(&mut self, ui: &Ui, frame: &mut eframe::Frame) {
+        self.hear_controllers(ui.input(|i| i.time));
         let Some(mut live) = self.live.take() else {
             return;
         };
@@ -396,6 +471,38 @@ impl App {
         }
         self.live = Some(live);
         ui.ctx().request_repaint();
+    }
+
+    /// Does what the controllers ask for.
+    fn hear_controllers(&mut self, time: f64) {
+        let d = &self.drawing;
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let pads: Vec<Pad> = d.pads().into_iter().rev().collect();
+        for deed in live.midi.take(pads.len(), d.scenes.len()) {
+            let Some(live) = &mut self.live else {
+                return;
+            };
+            match deed {
+                Deed::Turn { dial, before, now } => live.turn(&self.drawing, dial, before, now),
+                Deed::Press(Touch::Pad(i)) => {
+                    if let Some(pad) = pads.get(usize::from(i)) {
+                        live.show.press(*pad);
+                    }
+                }
+                Deed::Press(Touch::Scene(i)) => {
+                    if let Some(scene) = self.drawing.scenes.get(usize::from(i)) {
+                        live.show.play(&present(&self.drawing, scene));
+                    }
+                }
+                Deed::Press(Touch::Tap) => live.show.tap(time),
+                Deed::Press(Touch::Black) => live.black = !live.black,
+                Deed::Press(Touch::Loop) => live.looper.on = !live.looper.on,
+                Deed::Press(Touch::UndoTurn) => self.drop_loops(false),
+                Deed::Press(Touch::Dial(_)) => {}
+            }
+        }
     }
 
     fn play_on(
@@ -420,6 +527,7 @@ impl App {
         live.pace += (1.0 / seconds.max(1e-3) as f32 - live.pace) * 0.05;
         let (goal, step) = (f32::from(!live.black), seconds as f32 / 0.12);
         live.light += (goal - live.light).clamp(-step, step);
+        live.glide(d, seconds);
 
         let size = live.size(place);
         let scale = size[0] as f32 / (place.x1 - place.x0);
@@ -497,7 +605,12 @@ impl App {
                     d.group(id).map_or((1.0, Default::default()), |g| (g.opacity, g.blend))
                 }
             };
-            pose.opacity *= opacity;
+            let held = d.held(&live.turns, pad, opacity);
+            pose.opacity *= held.opacity;
+            pose.shift.0 += held.shift.0;
+            pose.shift.1 += held.shift.1;
+            pose.size *= held.size;
+            pose.turn += held.turn;
             if gpu.has(Ink::Loop(pad)) {
                 plates.push(Plate { ink: Ink::Loop(pad), pose, blend });
             }
@@ -523,7 +636,9 @@ impl App {
             seed: d.seed,
             clock: Clock { now, length: self.length },
         };
-        live.seen = Some(gpu.show(d.paper, &plates, ghost, &d.effects, &lens, live.light)?);
+        let light = live.light * d.light(&live.turns);
+        let effects = d.played(&live.turns);
+        live.seen = Some(gpu.show(d.paper, &plates, ghost, &effects, &lens, light)?);
         // A pad that is off has nothing on the card: it is unpacked again next time.
         for (pad, reel) in &mut live.reels {
             if live.show.light(*pad) == Light::Off && !reel.waits {
@@ -660,6 +775,8 @@ impl App {
             live.looper.on = !live.looper.on;
         } else if place == Key::Backspace && !repeat {
             self.drop_loops(false);
+        } else if place == Key::Escape && live.midi.teaches {
+            live.midi.toggle_teaching();
         } else {
             let mine = [Key::Space, Key::B, Key::N, Key::Backspace, Key::Enter];
             return mine.contains(&place);
@@ -697,6 +814,10 @@ enum Wish {
     Remove(usize),
     DropTurn,
     DropAll,
+    /// Gives a knob what it moves. The flag says that a slider is on its way.
+    Dial(usize, Dial, bool),
+    /// Waits for a control of a controller for this.
+    Teach(Touch),
     Close,
 }
 
@@ -727,7 +848,7 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
     let (scenes, pads) = rest.split_top_bottom_at_y(rest.top() + SCENES);
     let (scenes, looper) = scenes.split_left_right_at_x(scenes.right() - LOOPER);
     let mut looper = ui.new_child(child(looper, "looper"));
-    show_looper(app, &mut looper, &mut live.looper, &mut wish);
+    show_looper(app, &mut looper, &mut live, &mut wish);
     let mut scenes = ui.new_child(child(scenes, "live scenes"));
     // There may be more than there is room for.
     ScrollArea::horizontal().auto_shrink(false).id_salt("scenes").show(&mut scenes, |ui| {
@@ -736,6 +857,14 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
             show_scenes(app, ui, &live, &mut wish);
         });
     });
+    let (pads, dials) = pads.split_left_right_at_x(pads.right() - KNOBS);
+    let mut dials = ui.new_child(UiBuilder::new().max_rect(dials));
+    ScrollArea::vertical().auto_shrink(false).id_salt("dials").show(&mut dials, |ui| {
+        show_dials(&app.drawing, ui, &mut live, &mut wish);
+    });
+    if live.midi.teaches {
+        show_lesson(ui, &live, area);
+    }
     let mut pads = ui.new_child(UiBuilder::new().max_rect(pads.shrink2(vec2(12.0, 0.0))));
     ScrollArea::vertical().auto_shrink(false).id_salt("pads").show(&mut pads, |ui| {
         show_pads(app, ui, &live, &mut wish);
@@ -774,7 +903,8 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
     );
     // When the button goes down, not when it comes back.
     let down = ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
-    if tap.contains_pointer() && down {
+    teach(ui, &live.midi, Touch::Tap, tap.rect, wish);
+    if tap.contains_pointer() && down && !live.midi.teaches {
         show.tap(ui.input(|i| i.time));
     }
 
@@ -824,8 +954,19 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
             .frame(menu_frame())
             .close_behavior(PopupCloseBehavior::CloseOnClick)
             .show(|ui| show_menu(ui, live));
-        if choice(ui, "Black", live.black).on_hover_text("Nothing on stage (B)").clicked() {
+        let black = choice(ui, "Black", live.black).on_hover_text("Nothing on stage (B)");
+        if black.clicked() {
             live.black = !live.black;
+        }
+        teach(ui, &live.midi, Touch::Black, black.rect, wish);
+        let names = live.midi.names().join(", ");
+        let hint = if names.is_empty() {
+            "No MIDI controller is plugged in.".to_owned()
+        } else {
+            format!("Choose what your controller plays: {names}")
+        };
+        if choice(ui, "MIDI", live.midi.teaches).on_hover_text(hint).clicked() {
+            live.midi.toggle_teaching();
         }
         let left_out: Vec<&str> = app
             .drawing
@@ -883,7 +1024,8 @@ fn show_menu(ui: &mut Ui, live: &mut Live) {
     }
 }
 
-fn show_looper(app: &App, ui: &mut Ui, looper: &mut Looper, wish: &mut Option<Wish>) {
+fn show_looper(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
+    let looper = &mut live.looper;
     ui.spacing_mut().item_spacing.x = 7.0;
     let font = FontId::proportional(12.5);
     let words = ui.painter().layout_no_wrap("Loop my hand".into(), font, skin().text);
@@ -910,6 +1052,7 @@ fn show_looper(app: &App, ui: &mut Ui, looper: &mut Looper, wish: &mut Option<Wi
     if hit.on_hover_text(hint).clicked() {
         looper.on = !looper.on;
     }
+    teach(ui, &live.midi, Touch::Loop, r, wish);
 
     let round = beats(app.length, app.music.tempo) as u32;
     let long = |n: u32| match n {
@@ -956,9 +1099,11 @@ fn show_looper(app: &App, ui: &mut Ui, looper: &mut Looper, wish: &mut Option<Wi
     });
     if last_pass(&app.drawing).is_some() {
         let hint = "Takes away what you drew in the last turn (Backspace)";
-        if push(ui, "Undo turn").on_hover_text(hint).clicked() {
+        let undo = push(ui, "Undo turn").on_hover_text(hint);
+        if undo.clicked() {
             *wish = Some(Wish::DropTurn);
         }
+        teach(ui, &live.midi, Touch::UndoTurn, undo.rect, wish);
         let hint = "Takes away all that loops on this layer";
         if push(ui, "Clear").on_hover_text(hint).clicked() {
             *wish = Some(Wish::DropAll);
@@ -1009,9 +1154,10 @@ fn show_scenes(app: &mut App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>)
             p.galley_with_override_text_color(at, words, ink);
             // On the button going down: a menu is what the other one is for.
             let down = ui.input(|i| i.pointer.button_pressed(PointerButton::Primary));
-            if hit.contains_pointer() && down {
+            if hit.contains_pointer() && down && !live.midi.teaches {
                 *wish = Some(Wish::Play(i));
             }
+            teach(ui, &live.midi, Touch::Scene(i as u8), r, wish);
         }
         Popup::context_menu(&hit).frame(menu_frame()).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1047,9 +1193,16 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
     // As large as they can be in two rows, within reason.
     let shape = crate::sheet::size(app.place());
     let by = (shape.x / shape.y).clamp(0.8, 1.9);
-    let rows = if pads.len() as f32 * 200.0 < room.x { 1.0 } else { 2.0 };
-    let high = ((room.y - 8.0) / rows - gap).clamp(84.0, 210.0);
-    let wide = ((high - 22.0) * by).clamp(120.0, 300.0);
+    let sized = |rows: usize| {
+        let high = ((room.y - 8.0) / rows as f32 - gap).min(210.0);
+        // All of them are seen, if there is room.
+        let across = pads.len().div_ceil(rows).max(1) as f32;
+        let wide = ((high - 22.0) * by).min((room.x + gap) / across - gap - 1.0);
+        let wide = wide.clamp(120.0, 300.0);
+        (wide, (wide / by + 22.0).max(84.0))
+    };
+    let (wide, high) =
+        (1..=3).map(sized).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((120.0, 84.0));
     let line = ((room.x + gap) / (wide + gap)).floor().max(1.0) as usize;
     let beat = live.show.beat();
     ui.spacing_mut().item_spacing = vec2(gap, gap);
@@ -1075,10 +1228,7 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                     let shade = Color32::from_white_alpha(dim);
                     ui.painter().image(texture.id(), small, WHOLE, shade);
                 }
-                let name = match pad {
-                    Pad::Layer(_) => d.layers[d.layers_of(*pad)[0]].name.clone(),
-                    Pad::Group(id) => Subject::Group(*id).name(d),
-                };
+                let name = name_of(d, *pad);
                 let mine = d.layers_of(*pad).contains(&d.active);
                 let foot = r.with_min_y(screen.bottom());
                 let p = ui.painter().with_clip_rect(foot.shrink2(vec2(6.0, 0.0)));
@@ -1120,7 +1270,7 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                 let shift = ui.input(|i| i.modifiers.shift);
                 let free =
                     ui.ctx().layer_id_at(r.center()).is_none_or(|l| l.order != Order::Foreground);
-                if hit.contains_pointer() && down && free {
+                if hit.contains_pointer() && down && free && !live.midi.teaches {
                     *wish = Some(if shift { Wish::Choose(*pad) } else { Wish::Press(*pad) });
                 }
                 Popup::context_menu(&hit).frame(menu_frame()).show(|ui| {
@@ -1139,9 +1289,353 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                     );
                     hit.on_hover_text(text);
                 }
+                teach(ui, &live.midi, Touch::Pad(i as u8), r, wish);
             }
         });
     }
+}
+
+fn name_of(d: &Drawing, pad: Pad) -> String {
+    match pad {
+        Pad::Layer(_) => {
+            d.layers_of(pad).first().map(|i| d.layers[*i].name.clone()).unwrap_or_default()
+        }
+        Pad::Group(id) => Subject::Group(id).name(d),
+    }
+}
+
+/// While controls are taught: what plays this one, and a click that asks for another.
+fn teach(ui: &mut Ui, midi: &Midi, touch: Touch, r: Rect, wish: &mut Option<Wish>) {
+    if !midi.teaches {
+        return;
+    }
+    let hit = ui.interact(r, Id::unique("teach").with(format!("{touch:?}")), Sense::click());
+    let waits = midi.wanted() == Some(touch);
+    let line = match (waits, hit.hovered()) {
+        (true, _) => Stroke::new(2.5, skin().gold),
+        (_, true) => Stroke::new(1.5, skin().gold),
+        _ => Stroke::new(1.0, skin().gold.gamma_multiply(0.5)),
+    };
+    ui.painter().rect_stroke(r, 4.0, line, StrokeKind::Inside);
+    if let Some(control) = midi.control(touch) {
+        let font = FontId::proportional(10.0);
+        let words = ui.painter().layout_no_wrap(control.name(), font, Color32::WHITE);
+        let at = Align2::RIGHT_TOP.anchor_size(r.right_top() + vec2(-1.0, 1.0), words.size());
+        ui.painter().rect_filled(at.expand2(vec2(3.0, 0.0)), 3.0, Color32::from_black_alpha(200));
+        ui.painter().galley(at.min, words, Color32::WHITE);
+    }
+    if hit.clicked() {
+        *wish = Some(Wish::Teach(touch));
+    }
+}
+
+/// Says what to do while controls are taught, over the foot of the picture.
+fn show_lesson(ui: &Ui, live: &Live, area: Rect) {
+    let first = match live.midi.wanted() {
+        _ if live.midi.names().is_empty() => {
+            "No MIDI controller is here yet. Plug it in: it is found by itself.".to_owned()
+        }
+        None => "Click a knob, a pad, a scene or a button, then move what will play it.".to_owned(),
+        Some(Touch::Dial(i)) => format!("Knob {}: turn a knob or a fader.", i + 1),
+        Some(Touch::Pad(i)) => format!("Pad {}: press a key or a pad.", i + 1),
+        Some(Touch::Scene(i)) => format!("Scene {}: press a key or a pad.", i + 1),
+        Some(_) => "Press a key or a pad.".to_owned(),
+    };
+    let second = if live.midi.wanted().is_some() {
+        "Click it again to forget its control. Esc when you are done."
+    } else {
+        "Esc when you are done."
+    };
+    let text = format!("{first}  {second}");
+    let p = ui.painter();
+    let words = p.layout_no_wrap(text, FontId::proportional(12.5), Color32::WHITE);
+    let c = pos2(area.center().x, area.top() - 24.0);
+    let r = Align2::CENTER_CENTER.anchor_size(c, words.size());
+    p.rect_filled(r.expand2(vec2(12.0, 7.0)), 5.0, Color32::from_black_alpha(215));
+    p.galley(r.min, words, Color32::WHITE);
+}
+
+/// What a link moves, and whose it is.
+fn names(d: &Drawing, link: &Link) -> (String, String) {
+    let whose = match (link.pad, link.what) {
+        (Some(pad), _) => name_of(d, pad),
+        (_, Target::Effect { filter, .. }) => filter.spec().name.to_owned(),
+        _ => "Whole stage".to_owned(),
+    };
+    let what = if (link.pad, link.what) == (None, Target::Opacity) {
+        "Light"
+    } else {
+        link.what.knob().name
+    };
+    if d.rests(link).is_some() { (what.into(), whose) } else { (what.into(), "Gone".into()) }
+}
+
+/// The eight knobs, in two rows.
+fn show_dials(d: &Drawing, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
+    ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+    ui.add_space(4.0);
+    let high = ((ui.available_height() - 8.0) / 2.0).clamp(KNOB.1, 112.0);
+    for row in 0..2 {
+        ui.horizontal(|ui| {
+            for i in row * 4..row * 4 + 4 {
+                let (r, _) = ui.allocate_exact_size(vec2(KNOB.0, high), Sense::hover());
+                show_dial(d, ui, live, i, r, wish);
+            }
+        });
+    }
+}
+
+fn show_dial(
+    d: &Drawing,
+    ui: &mut Ui,
+    live: &mut Live,
+    i: usize,
+    cell: Rect,
+    wish: &mut Option<Wish>,
+) {
+    let dial = &d.dials[i];
+    let top = cell.center().y - KNOB.1 / 2.0;
+    let c = pos2(cell.center().x, top + 27.0);
+    let place = Rect::from_center_size(c, vec2(52.0, 52.0));
+    let hit = ui.interact(place, Id::unique("dial").with(i), Sense::click_and_drag());
+    let rest = d.rest_of(i);
+    let p = ui.painter();
+    let number = (i + 1).to_string();
+    let corner = pos2(cell.left() + 6.0, top + 8.0);
+    p.text(corner, Align2::LEFT_CENTER, number, FontId::proportional(10.5), skin().faint);
+    let face = if hit.hovered() || hit.dragged() { skin().lifted } else { skin().plate };
+    let small = FontId::proportional(11.0);
+    let name = |y: f32, text: &str, ink: Color32| {
+        let words = p.layout_no_wrap(text.into(), small.clone(), ink);
+        let wide = words.size().x.min(cell.width() - 6.0);
+        let at = pos2(cell.center().x - wide / 2.0, top + y - words.size().y / 2.0);
+        let room = Rect::from_min_size(at, vec2(wide, words.size().y));
+        p.with_clip_rect(room.intersect(p.clip_rect())).galley(at, words, ink);
+    };
+    if let Some(rest) = rest {
+        let touched = live.asked[i].is_some();
+        let now = live.turns[i].or(live.asked[i]).unwrap_or(rest);
+        arc(p, c, 21.0, 0.0, 1.0, Stroke::new(3.0, skin().rail));
+        let ink = if touched { skin().gold } else { skin().dim };
+        arc(p, c, 21.0, rest.min(now), rest.max(now), Stroke::new(3.0, ink));
+        p.circle_filled(c + needle(now) * 21.0, 3.0, ink);
+        p.circle(c, 15.5, face, Stroke::new(1.0, skin().edge));
+        let mark = [c + needle(now) * 6.0, c + needle(now) * 14.0];
+        p.line_segment(mark, Stroke::new(2.5, skin().text));
+        // Where the control is, when it has not met the knob yet.
+        let goal = live.asked[i].unwrap_or(rest);
+        if let Some(away) = live.midi.place(i).filter(|v| (v - goal).abs() >= NEAR) {
+            p.circle_stroke(c + needle(away) * 21.0, 3.5, Stroke::new(1.5, skin().alert));
+        }
+        let first = dial.links.iter().find(|l| d.rests(l).is_some());
+        if let Some(link) = first {
+            let (what, whose) = names(d, link);
+            let what = if hit.dragged() || hit.hovered() {
+                let knob = link.what.knob();
+                format!("{what} {}", said(knob, knob.value(link.at(now))))
+            } else {
+                what
+            };
+            name(60.0, &what, skin().text);
+            let more = dial.links.len() - 1;
+            let whose = if more > 0 { format!("{whose} +{more}") } else { whose };
+            name(74.0, &whose, skin().dim);
+        }
+        let turned = turn(ui, &hit, live.asked[i].unwrap_or(rest), rest);
+        if hit.double_clicked() {
+            live.asked[i] = None;
+        } else if hit.dragged() && hit.drag_delta() != vec2(0.0, 0.0) {
+            live.asked[i] = Some(turned);
+        }
+    } else {
+        p.circle(c, 15.5, Color32::TRANSPARENT, Stroke::new(1.0, skin().rail));
+        let cross = Rect::from_center_size(c, vec2(14.0, 14.0));
+        icons::plus(p, cross, if hit.hovered() { skin().text } else { skin().dim });
+        if let Some(link) = dial.links.first() {
+            let (what, whose) = names(d, link);
+            name(60.0, &what, skin().dim);
+            name(74.0, &whose, skin().dim);
+        }
+    }
+
+    let id = Id::unique("dial menu").with(i);
+    let opens = if rest.is_some() {
+        hit.secondary_clicked()
+    } else {
+        hit.clicked() || hit.secondary_clicked()
+    };
+    if opens && !live.midi.teaches {
+        live.picking = Some((i, None));
+        Popup::open_id(ui.ctx(), id);
+    }
+    let shown = Popup::from_response(&hit)
+        .id(id)
+        .open_memory(None)
+        .frame(menu_frame())
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let picked = live.picking.filter(|(k, _)| *k == i).and_then(|(_, s)| s);
+            let (next, done) = show_choices(d, ui, i, picked, wish);
+            live.picking = Some((i, next));
+            if done {
+                ui.close();
+            }
+        });
+    if shown.is_none() && !hit.dragged() && !live.midi.teaches {
+        hit.on_hover_text(if rest.is_some() {
+            "Drag it up and down. Double click: back to the drawing. Right click: what it moves."
+        } else {
+            "Choose what this knob moves"
+        });
+    }
+    teach(ui, &live.midi, Touch::Dial(i as u8), cell.shrink(1.0), wish);
+}
+
+/// What a knob moves, and what it could. Returns whose knobs to show next, and whether
+/// the choice is made.
+fn show_choices(
+    d: &Drawing,
+    ui: &mut Ui,
+    i: usize,
+    source: Option<Source>,
+    wish: &mut Option<Wish>,
+) -> (Option<Source>, bool) {
+    let dial = &d.dials[i];
+    let mut chosen: Option<Link> = None;
+    let mut next = source;
+    let has = |pad: Option<Pad>, what: Target| {
+        Some(dial.links.iter().any(|l| (l.pad, l.what) == (pad, what)))
+    };
+    match source {
+        None => {
+            for (k, link) in dial.links.iter().enumerate() {
+                show_link(d, ui, i, k, link, wish);
+            }
+            if !dial.links.is_empty() {
+                ui.separator();
+            }
+            if dial.links.len() >= LINKS {
+                return (None, false);
+            }
+            if item(ui, icons::sun, "Light", "of the whole stage", has(None, Target::Opacity))
+                .clicked()
+            {
+                chosen = Some(Link::new(None, Target::Opacity));
+            }
+            let room = ScrollArea::vertical().max_height(300.0).id_salt("sources");
+            room.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for pad in d.pads().into_iter().rev() {
+                    let some = Some(dial.links.iter().any(|l| l.pad == Some(pad)));
+                    let hint = "opacity, place, size\u{2026}";
+                    if item(ui, icons::layers, &name_of(d, pad), hint, some).clicked() {
+                        next = Some(Source::Pad(pad));
+                    }
+                }
+                for e in d.effects.iter().filter(|e| !e.off && gpu::knows(e.filter)) {
+                    let mine = |l: &Link| matches!(l.what, Target::Effect { id, .. } if id == e.id);
+                    let some = Some(dial.links.iter().any(mine));
+                    let hint = "on the whole sheet";
+                    if item(ui, icons::effects, e.filter.spec().name, hint, some).clicked() {
+                        next = Some(Source::Effect(e.id));
+                    }
+                }
+            });
+            if d.effects.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    let text = "Effects of the whole sheet come here too.";
+                    ui.label(RichText::new(text).size(11.0).color(skin().faint));
+                });
+                ui.add_space(5.0);
+            }
+        }
+        Some(source) => {
+            if item(ui, icons::back, "Back", "to the others", None).clicked() {
+                next = None;
+            }
+            let (pad, all) = match source {
+                Source::Pad(pad) => (Some(pad), Target::OWN.to_vec()),
+                Source::Effect(id) => {
+                    let e = d.effects.iter().find(|e| e.id == id);
+                    let all = e.map(|e| {
+                        let some = 0..=e.filter.spec().knobs.len() as u8;
+                        some.map(|knob| Target::Effect { id, filter: e.filter, knob }).collect()
+                    });
+                    (None, all.unwrap_or_default())
+                }
+            };
+            for what in all {
+                let hint = match what {
+                    Target::Opacity => "how much it is seen",
+                    Target::X => "left and right",
+                    Target::Y => "up and down",
+                    Target::Size => "from the middle",
+                    Target::Turn => "around the middle",
+                    _ => "of the effect",
+                };
+                if item(ui, icons::curved, what.knob().name, hint, has(pad, what)).clicked() {
+                    chosen = Some(Link::new(pad, what));
+                }
+            }
+        }
+    }
+    let Some(link) = chosen else {
+        return (next, false);
+    };
+    // Chosen again, it goes.
+    let mut dial = dial.clone();
+    let count = dial.links.len();
+    dial.links.retain(|l| (l.pad, l.what) != (link.pad, link.what));
+    if dial.links.len() == count {
+        dial.links.push(link);
+    }
+    *wish = Some(Wish::Dial(i, dial, false));
+    (None, true)
+}
+
+/// Something that a knob moves: from where, to where, and how to be rid of it.
+fn show_link(d: &Drawing, ui: &mut Ui, i: usize, k: usize, link: &Link, wish: &mut Option<Wish>) {
+    let (what, whose) = names(d, link);
+    let knob = link.what.knob();
+    ui.push_id(k, |ui| {
+        ui.set_max_width(290.0);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(RichText::new(format!("{what}, {whose}")).size(12.5).color(skin().text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                let (r, hit) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                let ink = if hit.hovered() { skin().text } else { skin().faint };
+                icons::clear(ui.painter(), r.shrink(4.0), ink);
+                if hit.on_hover_text("The knob leaves it alone").clicked() {
+                    let mut dial = d.dials[i].clone();
+                    dial.links.remove(k);
+                    *wish = Some(Wish::Dial(i, dial, false));
+                }
+            });
+        });
+        let (mut from, mut to) = (link.from, link.to);
+        for (word, at) in [("down", &mut from), ("up", &mut to)] {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                let (r, _) = ui.allocate_exact_size(vec2(42.0, 18.0), Sense::hover());
+                let font = FontId::proportional(11.0);
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, word, font, skin().faint);
+                slider(ui, 150.0, at, 0.0..=1.0);
+                ui.add_space(8.0);
+                let value = said(knob, knob.value(*at));
+                ui.label(RichText::new(value).size(11.0).color(skin().text));
+            });
+        }
+        if (from, to) != (link.from, link.to) {
+            let mut dial = d.dials[i].clone();
+            dial.links[k] = Link { from, to, ..*link };
+            *wish = Some(Wish::Dial(i, dial, true));
+        }
+    });
 }
 
 /// How much of a loop is drawn.
@@ -1203,6 +1697,20 @@ fn grant(app: &mut App, wish: Wish) {
         }
         Wish::DropTurn => app.drop_loops(false),
         Wish::DropAll => app.drop_loops(true),
+        Wish::Dial(i, dial, slides) => {
+            let name = format!("Knob {}", i + 1);
+            if slides {
+                app.hold(icons::live, "Range of a knob", &name);
+            } else {
+                app.remember_on(icons::live, "Change what it moves", &name);
+                if let Some(live) = &mut app.live {
+                    // It points at the drawing again.
+                    live.asked[i] = None;
+                }
+            }
+            app.drawing.dials[i] = dial;
+        }
+        Wish::Teach(touch) => live.midi.want(touch),
         Wish::Close => app.toggle_live(),
     }
 }
@@ -1240,6 +1748,15 @@ mod tests {
             assert!(start.elapsed().as_secs() < 60);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_control_takes_a_knob_when_it_meets_it() {
+        assert!(!meets(0.5, None, 0.1) && !meets(0.5, Some(0.1), 0.3));
+        assert!(meets(0.5, Some(0.3), 0.8) && meets(0.5, Some(0.8), 0.2));
+        assert!(meets(0.5, None, 0.52));
+        // Once it holds it, it can go as fast as it wants.
+        assert!(meets(0.5, Some(0.5), 1.0));
     }
 
     #[test]

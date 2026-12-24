@@ -12,6 +12,7 @@ mod history;
 mod icons;
 mod layers;
 mod loops;
+mod midi;
 mod music;
 mod projector;
 mod proof;

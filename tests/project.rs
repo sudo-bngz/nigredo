@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nigredo::Target;
+use nigredo::dial::Link;
 use nigredo::effect::{Effect, Filter, number};
 use nigredo::film::Stage;
 use nigredo::geometry::{Bounds, pt};
@@ -48,6 +50,7 @@ fn project() -> Project {
     Arc::make_mut(&mut d.layers[0].marks[0].mark).again = Some(again);
     d.number_layers();
     d.scenes = vec![Scene { name: "Intro".into(), pads: vec![Pad::Layer(2), Pad::Group(9)] }];
+    d.dials[2].links = vec![Link { from: 0.8, ..Link::new(Some(Pad::Layer(2)), Target::Size) }];
     Project {
         drawing: d,
         place: Bounds { x0: -20.5, y0: 3.0, x1: 691.0, y1: 1268.25 },
@@ -90,6 +93,7 @@ fn a_file_brings_the_same_drawing_back() {
             assert_eq!(a.mark.patch, b.mark.patch);
         }
     }
+    assert_eq!(a.dials, b.dials);
     assert_eq!(picture(a), picture(b));
     assert_eq!((back.place, &back.sheet), (p.place, &p.sheet));
     assert_eq!((back.hand.playing, back.hand.colour), (true, [1, 2, 3]));

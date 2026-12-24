@@ -84,6 +84,7 @@ uniform sampler2D mask;
 uniform vec2 size;
 uniform vec4 area;
 uniform vec2 shift;
+uniform vec2 turn;
 uniform float zoom;
 uniform float opacity;
 uniform int blend;
@@ -101,7 +102,8 @@ float mixed(float b, float s) {
 }
 
 void main() {
-    vec2 p = ((at - 0.5 - shift) / zoom + 0.5) * size;
+    vec2 d = (at - 0.5 - shift) * size;
+    vec2 p = vec2(d.x * turn.x + d.y * turn.y, d.y * turn.x - d.x * turn.y) / zoom + size * 0.5;
     vec4 s = vec4(0.0);
     if (p.x >= area.x && p.y >= area.y && p.x <= area.z && p.y <= area.w) {
         // Beyond the border there may be ink of another frame.
@@ -502,7 +504,10 @@ impl Gpu {
                 self.sheets.swap(0, 1);
             }
         }
-        let mut wanted = effects.iter().filter(|e| !e.off && knows(e.filter)).peekable();
+        // One that a knob has not brought in yet costs nothing.
+        let mixed = |e: &Effect| e.value(e.filter.spec().knobs.len()) > 0.0;
+        let does = |e: &&Effect| !e.off && knows(e.filter) && mixed(e);
+        let mut wanted = effects.iter().filter(does).peekable();
         while let Some(e) = wanted.next() {
             if !is_tone(e.filter) {
                 self.do_effect(e, lens)?;
@@ -587,6 +592,8 @@ impl Gpu {
             gl.uniform_4_f32(self.place(program, "area").as_ref(), x, y, x + w, y + h);
             let (dx, dy) = plate.pose.shift;
             gl.uniform_2_f32(self.place(program, "shift").as_ref(), dx, dy);
+            let (sin, cos) = plate.pose.turn.to_radians().sin_cos();
+            gl.uniform_2_f32(self.place(program, "turn").as_ref(), cos, sin);
             gl.uniform_1_f32(self.place(program, "zoom").as_ref(), plate.pose.size);
             gl.uniform_1_f32(self.place(program, "opacity").as_ref(), plate.pose.opacity);
             if direct {

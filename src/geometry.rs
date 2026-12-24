@@ -252,6 +252,13 @@ impl Placement {
         self
     }
 
+    /// Where a point was before. Nothing here makes everything flat.
+    pub fn undo(&self, p: Point) -> Point {
+        let ([a, b, e], [c, d, f]) = (self.x, self.y);
+        let (x, y, by) = (p.x - e, p.y - f, a * d - b * c);
+        pt((d * x - b * y) / by, (a * y - c * x) / by)
+    }
+
     pub fn apply(&self, p: Point) -> Point {
         let along = |[a, b, c]: [f32; 3]| a * p.x + b * p.y + c;
         pt(along(self.x), along(self.y))

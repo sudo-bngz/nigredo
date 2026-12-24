@@ -1605,7 +1605,7 @@ impl App {
     fn on_sheet(&self, pos: Pos2) -> Point {
         let zoom = self.canvas.width() / (self.place.x1 - self.place.x0);
         let at = (pos - self.canvas.min) / zoom;
-        pt(at.x + self.place.x0, at.y + self.place.y0)
+        stage::beneath(self, pt(at.x + self.place.x0, at.y + self.place.y0))
     }
 
     fn sample(&mut self, pos: Pos2, time: f64) {
