@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dial::{self, Dial};
 use crate::drawing::{Clock, Drawing};
 use crate::effect::{Effect, number};
 use crate::geometry::{Bounds, Point, pt};
@@ -119,6 +120,8 @@ struct File {
     groups: Vec<Group>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scenes: Vec<Scene>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dials: Vec<Dial>,
     /// Those of the whole sheet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     effects: Vec<Effect>,
@@ -157,6 +160,8 @@ struct FileVersion {
     groups: Vec<Group>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     scenes: Vec<Scene>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dials: Vec<Dial>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     effects: Vec<Effect>,
 }
@@ -313,6 +318,7 @@ impl Project {
                 layers,
                 groups: v.drawing.groups.clone(),
                 scenes: v.drawing.scenes.clone(),
+                dials: written_dials(&v.drawing),
                 effects: v.drawing.effects.clone(),
             });
         }
@@ -342,6 +348,7 @@ impl Project {
             layers,
             groups: d.groups.clone(),
             scenes: d.scenes.clone(),
+            dials: written_dials(d),
             effects: d.effects.clone(),
             patches: shelf.0.iter().map(|p| (**p).clone()).collect(),
             place: [b.x0, b.y0, b.x1, b.y1],
@@ -386,6 +393,7 @@ impl Project {
                 layers,
                 groups: v.groups,
                 scenes: v.scenes,
+                dials: dial::repaired(v.dials),
                 effects: v.effects,
                 clock,
                 excerpt: None,
@@ -443,6 +451,7 @@ impl Project {
         let drawing = repaired_drawing(Drawing {
             groups: file.groups,
             scenes: file.scenes,
+            dials: dial::repaired(file.dials),
             effects: file.effects,
             seed: file.seed,
             paper: file.paper,
@@ -627,6 +636,12 @@ fn repaired_drawing(mut d: Drawing) -> Drawing {
     d.tidy_groups();
     d.number_layers();
     d
+}
+
+/// Nothing, when no knob moves anything.
+fn written_dials(d: &Drawing) -> Vec<Dial> {
+    let some = d.dials.iter().any(|k| !k.links.is_empty());
+    if some { d.dials.to_vec() } else { Vec::new() }
 }
 
 fn repaired_effects(mut list: Vec<Effect>) -> Vec<Effect> {

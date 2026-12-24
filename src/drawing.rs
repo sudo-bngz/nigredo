@@ -65,6 +65,8 @@ pub struct Drawing {
     pub groups: Vec<Group>,
     /// What is played together in front of people.
     pub scenes: Vec<crate::live::Scene>,
+    /// The knobs that turn while it is played.
+    pub dials: [crate::dial::Dial; crate::dial::DIALS],
     /// What is done to the whole sheet, its paper included.
     pub effects: Vec<Effect>,
     /// The layer being drawn on.
@@ -91,6 +93,7 @@ impl Drawing {
             layers: vec![Layer::new("Layer 1")],
             groups: Vec::new(),
             scenes: Vec::new(),
+            dials: Default::default(),
             effects: Vec::new(),
             active: 0,
             clock: Clock::default(),

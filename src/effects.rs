@@ -372,7 +372,7 @@ fn knob(app: &mut App, ui: &mut Ui, subject: Subject, i: usize, e: &Effect, k: u
     }
 }
 
-fn said(knob: &Knob, value: f32) -> String {
+pub fn said(knob: &Knob, value: f32) -> String {
     if knob.high - knob.low >= 100.0 && knob.low.abs() != 0.3 {
         format!("{value:.0}")
     } else {

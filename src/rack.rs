@@ -899,7 +899,7 @@ fn read(patch: &Patch, from: (u32, u8), at: &[Station], live: &Live) -> Vec<f32>
 
 /// Turns a knob with the pointer: up and down, slower with shift, and back to
 /// its place with a double click.
-fn turn(ui: &Ui, hit: &Response, position: f32, rest: f32) -> f32 {
+pub fn turn(ui: &Ui, hit: &Response, position: f32, rest: f32) -> f32 {
     if hit.double_clicked() {
         return rest;
     }
@@ -950,12 +950,12 @@ fn fader(ui: &mut Ui, patch: &mut Patch, id: u32, i: usize, r: Rect) {
 }
 
 /// The direction of a knob at a position from 0 to 1, over three quarters.
-fn needle(position: f32) -> Vec2 {
+pub fn needle(position: f32) -> Vec2 {
     let angle = (0.375 + 0.75 * position) * std::f32::consts::TAU;
     vec2(angle.cos(), angle.sin())
 }
 
-fn arc(p: &Painter, centre: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) {
+pub fn arc(p: &Painter, centre: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) {
     let (from, to) = (from.min(to), from.max(to));
     let points =
         (0..=20).map(|i| centre + needle(from + (to - from) * i as f32 / 20.0) * radius).collect();

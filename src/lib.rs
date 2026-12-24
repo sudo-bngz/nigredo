@@ -7,6 +7,7 @@
 
 mod affects;
 pub mod chance;
+pub mod dial;
 pub mod drawing;
 pub mod effect;
 pub mod export;
