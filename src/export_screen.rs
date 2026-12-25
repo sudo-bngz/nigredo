@@ -367,7 +367,7 @@ impl ExportScreen {
             ui.label(RichText::new(text).size(11.5).color(skin().alert));
         }
         if o.format.is_video() && export::ffmpeg().is_none() {
-            let text = "Needs ffmpeg, which was not found: brew install ffmpeg";
+            let text = format!("Needs ffmpeg, which was not found: {}", export::HOW_TO_GET_IT);
             ui.label(RichText::new(text).size(11.5).color(skin().alert));
         }
         if o.format == Format::WebP {

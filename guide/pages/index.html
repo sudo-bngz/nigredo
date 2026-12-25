@@ -6,14 +6,21 @@ Nigredo is a drawing instrument: sketch strange shapes, patch them like a modula
 <p>It also works like a modular synth. A gesture goes in, ink comes out, and in between there are cables: an LFO can swell a root, and the kick of a track can shake a whole drawing. What you patch can be exported as a picture, or as a video with its music.</p>
 
 <h2 id="install">Install it</h2>
-<p>Nigredo is built from its source, with <a href="https://rustup.rs">Rust</a>. It runs on macOS and Linux.</p>
+<p><a href="https://github.com/sudo-bngz/nigredo/releases/latest">Download Nigredo</a> for macOS, Windows or Linux.</p>
+<ul>
+<li>On a Mac, drag it to Applications and open it. Apple does not know who made it, so the first time it refuses: go to <b>System Settings</b>, <b>Privacy &amp; Security</b>, and click <b>Open Anyway</b> at the bottom.</li>
+<li>On Windows, extract the archive and open <b>nigredo.exe</b>. If SmartScreen stops it, click <b>More info</b>, then <b>Run anyway</b>.</li>
+<li>On Debian and Ubuntu, open the <b>.deb</b> file, or run <code>sudo apt install ./nigredo-*.deb</code> in its folder.</li>
+</ul>
+<p>Videos, and tracks of your own, need <a href="https://ffmpeg.org">ffmpeg</a>: <code>brew install ffmpeg</code> on a Mac, <code>winget install ffmpeg</code> on Windows, <code>sudo apt install ffmpeg</code> on Debian and Ubuntu.</p>
+
+<h3>Build it yourself</h3>
+<p>With <a href="https://rustup.rs">Rust</a>:</p>
 <pre>git clone https://github.com/sudo-bngz/nigredo
 cd nigredo
 cargo run --release</pre>
-<p>Videos, and tracks of your own, need <a href="https://ffmpeg.org">ffmpeg</a>. On a Mac:</p>
-<pre>brew install ffmpeg</pre>
-<p>On Debian and Ubuntu, install the audio headers too, before building:</p>
-<pre>sudo apt install ffmpeg libasound2-dev</pre>
+<p>On Debian and Ubuntu, install the audio headers first:</p>
+<pre>sudo apt install libasound2-dev</pre>
 
 <h2 id="first">Your first five minutes</h2>
 <ol>

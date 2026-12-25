@@ -30,6 +30,9 @@ tiny-skia = "0.12"
 ttf-parser = "0.25"
 webp-animation = { version = "0.10", features = ["static"] }
 
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2"] }

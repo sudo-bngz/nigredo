@@ -12,6 +12,15 @@ use crate::drawing::Drawing;
 use crate::render::View;
 use crate::track::RATE;
 
+/// How ffmpeg is installed on this system.
+pub const HOW_TO_GET_IT: &str = if cfg!(target_os = "macos") {
+    "brew install ffmpeg"
+} else if cfg!(windows) {
+    "winget install ffmpeg"
+} else {
+    "sudo apt install ffmpeg"
+};
+
 /// Where ffmpeg is, if it is installed.
 pub fn ffmpeg() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -32,10 +41,17 @@ pub fn ffmpeg() -> Option<&'static Path> {
 
 fn tool() -> Result<Command, Error> {
     let Some(path) = ffmpeg() else {
-        let how = "This format needs ffmpeg, which was not found (brew install ffmpeg).";
-        return Err(Error::Failed(how.into()));
+        let how = format!("This format needs ffmpeg, which was not found ({HOW_TO_GET_IT}).");
+        return Err(Error::Failed(how));
     };
     let mut command = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Otherwise a black window opens each time.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
     Ok(command)
 }

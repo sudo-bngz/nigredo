@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 pub use encode::Compression;
 pub use motion::Motion;
-pub use video::{ffmpeg, frames as film_frames, read_sound};
+pub use video::{HOW_TO_GET_IT, ffmpeg, frames as film_frames, read_sound};
 
 use crate::drawing::{Clock, Drawing};
 use crate::geometry::{Bounds, pt};

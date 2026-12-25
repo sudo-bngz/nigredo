@@ -1,0 +1,116 @@
+name: release
+
+# A tag that begins with v makes a draft of a release, with the program for each
+# system. Pull requests that touch the packages only build them.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+      - build.rs
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest that there is: what it builds works on later ones too.
+          - os: ubuntu-22.04
+            name: linux
+          - os: macos-latest
+            name: macos
+          - os: windows-latest
+            name: windows
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libasound2-dev
+          packaging/linux.sh "$VERSION"
+          sudo apt-get install -y --no-install-recommends "./dist/nigredo-$VERSION-linux-amd64.deb"
+          test "$(nigredo --version)" = "nigredo $VERSION"
+
+      - if: matrix.name == 'macos'
+        run: |
+          packaging/macos.sh "$VERSION"
+          test "$(target/package/disk/Nigredo.app/Contents/MacOS/nigredo --version)" = "nigredo $VERSION"
+          # From the image, as people will: it opens, and stays open.
+          hdiutil attach -quiet "dist/nigredo-$VERSION-macos.dmg"
+          open /Volumes/Nigredo/Nigredo.app
+          sleep 12
+          pgrep -x nigredo
+
+      - if: matrix.name == 'windows'
+        shell: bash
+        env:
+          # Nothing to install beside it.
+          RUSTFLAGS: -C target-feature=+crt-static
+          CARGO_PROFILE_RELEASE_STRIP: "true"
+        run: |
+          cargo build --locked --release
+          test "$(target/release/nigredo.exe --version | tr -d '\r')" = "nigredo $VERSION"
+          name=nigredo-$VERSION-windows-x86_64
+          mkdir -p "dist/$name"
+          cp target/release/nigredo.exe "dist/$name/"
+          python packaging/licences.py x86_64-pc-windows-msvc > "dist/$name/THIRD-PARTY.txt"
+          cd dist && 7z a "$name.zip" "$name" && rm -r "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # Only you see it until you press Publish.
+      - run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "Nigredo ${GITHUB_REF_NAME#v}" --notes-file packaging/notes.md --generate-notes
