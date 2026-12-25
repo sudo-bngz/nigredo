@@ -86,6 +86,7 @@ jobs:
           name=nigredo-$VERSION-windows-x86_64
           mkdir -p "dist/$name"
           cp target/release/nigredo.exe "dist/$name/"
+          cp LICENSE "dist/$name/LICENSE.txt"
           python packaging/licences.py x86_64-pc-windows-msvc > "dist/$name/THIRD-PARTY.txt"
           cd dist && 7z a "$name.zip" "$name" && rm -r "$name"
 

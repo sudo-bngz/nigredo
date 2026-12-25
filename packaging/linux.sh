@@ -13,7 +13,7 @@ install -Dm755 target/release/nigredo "$usr/bin/nigredo"
 install -Dm644 packaging/nigredo.desktop "$usr/share/applications/nigredo.desktop"
 install -Dm644 packaging/nigredo.xml "$usr/share/mime/packages/nigredo.xml"
 install -Dm644 packaging/icon.svg "$usr/share/icons/hicolor/scalable/apps/nigredo.svg"
-mkdir -p "$usr/share/doc/nigredo"
+install -Dm644 LICENSE "$usr/share/doc/nigredo/copyright"
 python3 packaging/licences.py x86_64-unknown-linux-gnu >"$usr/share/doc/nigredo/THIRD-PARTY.txt"
 
 # The same tree, to be put anywhere: /usr/local, or ~/.local.

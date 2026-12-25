@@ -358,3 +358,8 @@ cargo run --release --example guide -- target/guide
 `cargo run --release --example speed` measures how long the frames of heavy films take.
 
 This needs ffmpeg. GitHub publishes the guide again after each change on `main`.
+
+## Licence
+
+[MIT](LICENSE). What you draw with nigredo is yours. The programs to download also contain
+the work of others, under the licences in the `THIRD-PARTY.txt` that comes with them.
