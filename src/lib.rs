@@ -7,6 +7,7 @@
 
 mod affects;
 pub mod chance;
+pub mod clock;
 pub mod dial;
 pub mod drawing;
 pub mod effect;

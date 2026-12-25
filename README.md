@@ -115,6 +115,9 @@ click or its letter starts and stops on the beat, with a transition. A **scene**
 set of pads under one digit. The space bar taps the tempo, `b` goes to black, and
 **Output** opens the window for the projector. You can draw meanwhile.
 
+The tempo can also come from another machine that sends a **MIDI clock**: choose it under
+**Clock**, which is there when one is heard. Its song and the bars here start together.
+
 **Loop my hand** (`n`) records gestures as you make them: each one comes back in time,
 every beat, bar or loop, then fades or stays. Draw over them turn after turn, take the
 last turn away with backspace, or clear them all. They loop in films and exports too.

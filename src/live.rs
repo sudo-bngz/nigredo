@@ -157,6 +157,13 @@ impl Show {
         });
     }
 
+    /// Goes to a beat that another clock tells.
+    pub fn follow(&mut self, beat: f64, tempo: f32) {
+        self.tempo = tempo.clamp(20.0, 400.0);
+        self.beat = beat;
+        self.advance(0.0);
+    }
+
     /// The beat that what is asked now falls on.
     fn next(&self) -> f64 {
         let q = f64::from(self.quantum);
