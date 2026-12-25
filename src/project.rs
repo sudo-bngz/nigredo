@@ -640,7 +640,7 @@ fn repaired_drawing(mut d: Drawing) -> Drawing {
 
 /// Nothing, when no knob moves anything.
 fn written_dials(d: &Drawing) -> Vec<Dial> {
-    let some = d.dials.iter().any(|k| !k.links.is_empty());
+    let some = d.dials.iter().any(|k| *k != Dial::default());
     if some { d.dials.to_vec() } else { Vec::new() }
 }
 

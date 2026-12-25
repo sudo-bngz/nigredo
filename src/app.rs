@@ -1193,7 +1193,7 @@ impl App {
             at: last.map_or(pt(300.0, 200.0), |s| s.at),
             weight: 0.5,
             time: ui.input(|i| i.time) as f32,
-            sound: self.level(),
+            sound: self.sound(),
             ..Station::default()
         };
         let clock = self.drawing.clock;
@@ -1314,13 +1314,18 @@ impl App {
         self.changed();
     }
 
-    /// Opens or closes the audio input to match what is in use.
-    fn listen(&mut self, ui: &Ui) {
-        let wanted = if self.playing {
+    /// Whether what is heard changes what the hand draws.
+    fn hand_listens(&self) -> bool {
+        if self.playing {
             self.bench.patch().uses(Kind::Mic) || self.bench.patch().uses(Kind::Sound)
         } else {
             self.settings.tool == Tool::Mic || self.settings.sound > 0.0
-        };
+        }
+    }
+
+    /// Opens or closes the audio input to match what is in use.
+    fn listen(&mut self, ui: &Ui) {
+        let wanted = self.hand_listens() || self.live.as_ref().is_some_and(|l| l.hears);
         if matches!(&self.ear, Some(Ok(ear)) if ear.is_lost()) {
             self.ear = Some(Err("the audio input was lost".into()));
         }
@@ -1340,6 +1345,11 @@ impl App {
             Some(Ok(ear)) => ear.level(self.gain),
             _ => 0.0,
         }
+    }
+
+    /// What the hand hears: nothing, if only the live view listens.
+    fn sound(&self) -> f32 {
+        if self.hand_listens() { self.level() } else { 0.0 }
     }
 
     /// Before a change to the layer being drawn on: keeps the drawing as it is now.
@@ -1576,6 +1586,7 @@ impl App {
         // Sound goes on while the hand rests, and must go on drawing.
         if moves == 0
             && self.ear.is_some()
+            && self.hand_listens()
             && let Some(pos) = ui.input(|i| i.pointer.latest_pos())
         {
             self.sample(pos, now);
@@ -1609,7 +1620,7 @@ impl App {
     }
 
     fn sample(&mut self, pos: Pos2, time: f64) {
-        let sound = self.level();
+        let sound = self.sound();
         let at = self.on_sheet(pos);
         if let Some(mark) = &mut self.wet {
             mark.samples.push(Sample {
