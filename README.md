@@ -344,14 +344,12 @@ windows.
 
 ## Releases
 
-Change `version` in `Cargo.toml`, merge it, then put the same number on a tag:
+On GitHub, open **Actions**, **release**, press **Run workflow** and give the version, such
+as `1.2.3`. A tag does the same: `git tag v1.2.3 && git push origin v1.2.3`.
 
-```sh
-git tag v0.1.0 && git push origin v0.1.0
-```
-
-GitHub builds the program for each system (`.github/workflows/release.yml`) and makes a
-draft of the release. Try the files, then publish it.
+The program is built for each system (`.github/workflows/release.yml`), and a draft comes
+in **Releases**. Try the files, then press **Publish**. The version is taken from there:
+nothing has to be changed in the sources.
 
 ## The guide
 
