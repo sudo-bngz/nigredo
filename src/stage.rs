@@ -317,6 +317,13 @@ impl Live {
         only.layers.iter().any(|l| !l.marks.is_empty()).then_some(only)
     }
 
+    /// The hand beats time. While another clock is followed, it only says which beat it
+    /// is.
+    fn tap(&mut self, at: f64) {
+        self.show.tap(at);
+        self.midi.align(self.show.beat());
+    }
+
     /// Brings the knobs nearer to where they are asked to be: a controller goes by
     /// steps, which must not be seen.
     fn glide(&mut self, d: &Drawing, seconds: f64) {
@@ -503,7 +510,7 @@ impl App {
                         live.show.play(&present(&self.drawing, scene));
                     }
                 }
-                Deed::Press(Touch::Tap) => live.show.tap(time),
+                Deed::Press(Touch::Tap) => live.tap(time),
                 Deed::Press(Touch::Black) => live.black = !live.black,
                 Deed::Press(Touch::Loop) => live.looper.on = !live.looper.on,
                 Deed::Press(Touch::UndoTurn) => self.drop_loops(false),
@@ -530,7 +537,10 @@ impl App {
         let seconds = live.last.elapsed().as_secs_f64();
         live.last = Instant::now();
         // The program may have been asleep.
-        live.show.advance(seconds.min(1.0));
+        match live.midi.beat(live.show.beat()) {
+            Some((beat, tempo)) => live.show.follow(beat, tempo),
+            None => live.show.advance(seconds.min(1.0)),
+        }
         live.pace += (1.0 / seconds.max(1e-3) as f32 - live.pace) * 0.05;
         let (goal, step) = (f32::from(!live.black), seconds as f32 / 0.12);
         live.light += (goal - live.light).clamp(-step, step);
@@ -779,7 +789,7 @@ impl App {
                 live.show.play(&present(&self.drawing, scene));
             }
         } else if place == Key::Space && !repeat {
-            live.show.tap(time);
+            live.tap(time);
         } else if place == Key::B && !repeat {
             live.black = !live.black;
         } else if place == Key::N && !repeat {
@@ -903,10 +913,13 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
         };
         ui.painter().circle_filled(c, radius, ink);
     }
-    let mut tempo = show.tempo;
-    slider(ui, 90.0, &mut tempo, 60.0..=180.0).on_hover_text("Tempo. The loops follow it.");
-    if tempo != show.tempo && (tempo - show.tempo.clamp(60.0, 180.0)).abs() > 1e-3 {
-        show.tempo = tempo.round();
+    let led = show_clocks(ui, &mut live.midi);
+    if !led {
+        let mut tempo = show.tempo;
+        slider(ui, 90.0, &mut tempo, 60.0..=180.0).on_hover_text("Tempo. The loops follow it.");
+        if tempo != show.tempo && (tempo - show.tempo.clamp(60.0, 180.0)).abs() > 1e-3 {
+            show.tempo = tempo.round();
+        }
     }
     label(ui, &format!("{:.1}", show.tempo));
     let tap = push(ui, "Tap").on_hover_text(
@@ -917,6 +930,7 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
     teach(ui, &live.midi, Touch::Tap, tap.rect, wish);
     if tap.contains_pointer() && down && !live.midi.teaches {
         show.tap(ui.input(|i| i.time));
+        live.midi.align(show.beat());
     }
 
     ui.add_space(10.0);
@@ -1061,6 +1075,43 @@ fn show_menu(ui: &mut Ui, live: &mut Live) {
             live.draft = draft;
         }
     }
+}
+
+/// Chooses the machine that gives the tempo, if there is one. Says whether it does now.
+fn show_clocks(ui: &mut Ui, midi: &mut Midi) -> bool {
+    let leader = midi.leader().map(str::to_owned);
+    let heard: Vec<String> = midi.clocks().into_iter().map(str::to_owned).collect();
+    if leader.is_none() && heard.is_empty() {
+        return false;
+    }
+    let led = leader.as_ref().is_some_and(|l| heard.contains(l));
+    let (text, hint) = match &leader {
+        Some(name) if led => ("Clock \u{23f7}", format!("The tempo is that of {name}.")),
+        Some(name) => {
+            ("No clock \u{23f7}", format!("{name} is silent. The tempo goes on by itself."))
+        }
+        None => ("Clock \u{23f7}", "Another machine sends its tempo.".to_owned()),
+    };
+    let menu = push(ui, text).on_hover_text(hint);
+    let mut chosen = None;
+    Popup::menu(&menu).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if item(ui, icons::hand, "My own tempo", "", Some(leader.is_none())).clicked() {
+            chosen = Some(None);
+        }
+        let gone = leader.iter().filter(|l| !heard.contains(l));
+        for name in heard.iter().chain(gone) {
+            let hint = if heard.contains(name) { "sends its clock" } else { "silent" };
+            let on = Some(leader.as_ref() == Some(name));
+            if item(ui, icons::note, name, hint, on).clicked() {
+                chosen = Some(Some(name.clone()));
+            }
+        }
+    });
+    if let Some(chosen) = chosen {
+        midi.lead(chosen);
+    }
+    led
 }
 
 fn show_looper(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
