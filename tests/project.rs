@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nigredo::Target;
-use nigredo::dial::Link;
+use nigredo::dial::{Follow, Link};
 use nigredo::effect::{Effect, Filter, number};
 use nigredo::film::Stage;
 use nigredo::geometry::{Bounds, pt};
@@ -10,6 +10,7 @@ use nigredo::live::{Pad, Scene};
 use nigredo::patch::PRESETS;
 use nigredo::project::{Cue, Hand, Paper, Project, Stand, Version};
 use nigredo::render::View;
+use nigredo::track::Part;
 use nigredo::{
     Again, Blend, Clock, Drawing, Group, Ink, Layer, Mark, Patch, Sample, Settings, Tool,
 };
@@ -51,6 +52,7 @@ fn project() -> Project {
     d.number_layers();
     d.scenes = vec![Scene { name: "Intro".into(), pads: vec![Pad::Layer(2), Pad::Group(9)] }];
     d.dials[2].links = vec![Link { from: 0.8, ..Link::new(Some(Pad::Layer(2)), Target::Size) }];
+    d.dials[2].follows = Some(Follow { part: Part::Bass, reach: -0.3 });
     Project {
         drawing: d,
         place: Bounds { x0: -20.5, y0: 3.0, x1: 691.0, y1: 1268.25 },

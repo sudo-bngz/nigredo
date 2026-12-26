@@ -12,12 +12,13 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui, UiBuilder,
     ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
-use nigredo::dial::{DIALS, Dial, LINKS, Link, Turns};
+use nigredo::dial::{DIALS, Dial, Follow, LINKS, Link, Turns};
 use nigredo::effect::Lens;
 use nigredo::geometry::{Bounds, Point, pt};
 use nigredo::live::{Light, Pad, Scene, Show, beats};
 use nigredo::render::View;
 use nigredo::timeline::{Target, Way};
+use nigredo::track::Part;
 use nigredo::{Again, Clock, Drawing, Mark, Placed};
 
 use crate::app::App;
@@ -132,6 +133,10 @@ pub struct Live {
     /// Where the hand has put the knobs, and where they are on their way there.
     asked: Turns,
     turns: Turns,
+    /// Where they are once the sound has turned them.
+    played: Turns,
+    /// Listens to the room.
+    pub hears: bool,
     /// The knob whose menu is open, and whose knobs it shows.
     picking: Option<(usize, Option<Source>)>,
     midi: Midi,
@@ -218,6 +223,8 @@ impl Live {
             looper: Looper { on: false, every: None, fades: Some(4.0), pass: None },
             asked: [None; DIALS],
             turns: [None; DIALS],
+            played: [None; DIALS],
+            hears: false,
             picking: None,
             midi: Midi::new(),
             output: None,
@@ -362,7 +369,7 @@ enum Source {
 }
 
 /// The point of a pad that is seen at this one, while knobs move the pad: the ink
-/// comes under the hand.
+/// comes under the hand. What the sound does is left out: a line would shake with it.
 pub fn beneath(app: &App, p: Point) -> Point {
     let Some(live) = &app.live else {
         return p;
@@ -528,6 +535,10 @@ impl App {
         let (goal, step) = (f32::from(!live.black), seconds as f32 / 0.12);
         live.light += (goal - live.light).clamp(-step, step);
         live.glide(d, seconds);
+        live.played = match &self.ear {
+            Some(Ok(ear)) if live.hears => d.followed(&live.turns, &ear.parts()),
+            _ => live.turns,
+        };
 
         let size = live.size(place);
         let scale = size[0] as f32 / (place.x1 - place.x0);
@@ -605,7 +616,7 @@ impl App {
                     d.group(id).map_or((1.0, Default::default()), |g| (g.opacity, g.blend))
                 }
             };
-            let held = d.held(&live.turns, pad, opacity);
+            let held = d.held(&live.played, pad, opacity);
             pose.opacity *= held.opacity;
             pose.shift.0 += held.shift.0;
             pose.shift.1 += held.shift.1;
@@ -636,8 +647,8 @@ impl App {
             seed: d.seed,
             clock: Clock { now, length: self.length },
         };
-        let light = live.light * d.light(&live.turns);
-        let effects = d.played(&live.turns);
+        let light = live.light * d.light(&live.played);
+        let effects = d.played(&live.played);
         live.seen = Some(gpu.show(d.paper, &plates, ghost, &effects, &lens, light)?);
         // A pad that is off has nothing on the card: it is unpacked again next time.
         for (pad, reel) in &mut live.reels {
@@ -968,6 +979,7 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
         if choice(ui, "MIDI", live.midi.teaches).on_hover_text(hint).clicked() {
             live.midi.toggle_teaching();
         }
+        show_listening(app, ui, live);
         let left_out: Vec<&str> = app
             .drawing
             .effects
@@ -990,6 +1002,33 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
         let ink = if text.ends_with("fps") { skin().dim } else { skin().alert };
         ui.label(RichText::new(text).size(11.0).color(ink)).on_hover_text(hint);
     });
+}
+
+/// Listens or not, and shows each part of what is heard.
+fn show_listening(app: &App, ui: &mut Ui, live: &mut Live) {
+    let deaf = matches!(app.ear, Some(Err(_)));
+    if live.hears {
+        let parts = match &app.ear {
+            Some(Ok(ear)) => ear.parts(),
+            _ => Default::default(),
+        };
+        let (r, hit) = ui.allocate_exact_size(vec2(35.0, 20.0), Sense::hover());
+        for (i, v) in parts.into_iter().enumerate() {
+            let left = r.left() + 2.0 + i as f32 * 5.5;
+            let bar = Rect::from_min_max(pos2(left, r.top() + 3.0), pos2(left + 3.5, r.bottom()));
+            ui.painter().rect_filled(bar, 1.0, skin().groove);
+            let full = bar.with_min_y(bar.bottom() - bar.height() * v);
+            ui.painter().rect_filled(full, 1.0, skin().gold);
+        }
+        let names: Vec<&str> = Part::ALL.iter().map(|p| p.name()).collect();
+        hit.on_hover_text(names.join(", "));
+    }
+    let text = if live.hears && deaf { "No sound" } else { "Listen" };
+    let hint = "The sound of the room turns the knobs that follow it. The strip under the \
+                toolbar chooses the input.";
+    if choice(ui, text, live.hears).on_hover_text(hint).clicked() {
+        live.hears = !live.hears;
+    }
 }
 
 fn show_menu(ui: &mut Ui, live: &mut Live) {
@@ -1422,6 +1461,15 @@ fn show_dial(
         p.circle(c, 15.5, face, Stroke::new(1.0, skin().edge));
         let mark = [c + needle(now) * 6.0, c + needle(now) * 14.0];
         p.line_segment(mark, Stroke::new(2.5, skin().text));
+        // How far the sound takes it, and where it is now.
+        if let Some(f) = dial.follows {
+            let to = (now + f.reach).clamp(0.0, 1.0);
+            let ink = if live.hears { skin().gold } else { skin().faint };
+            arc(p, c, 26.0, now.min(to), now.max(to), Stroke::new(1.5, ink));
+            if let Some(at) = live.played[i].filter(|_| live.hears) {
+                p.circle_filled(c + needle(at) * 26.0, 3.0, skin().gold);
+            }
+        }
         // Where the control is, when it has not met the knob yet.
         let goal = live.asked[i].unwrap_or(rest);
         if let Some(away) = live.midi.place(i).filter(|v| (v - goal).abs() >= NEAR) {
@@ -1439,6 +1487,10 @@ fn show_dial(
             name(60.0, &what, skin().text);
             let more = dial.links.len() - 1;
             let whose = if more > 0 { format!("{whose} +{more}") } else { whose };
+            let whose = match dial.follows {
+                Some(f) => format!("{}, {whose}", f.part.name()),
+                None => whose,
+            };
             name(74.0, &whose, skin().dim);
         }
         let turned = turn(ui, &hit, live.asked[i].unwrap_or(rest), rest);
@@ -1513,6 +1565,7 @@ fn show_choices(
                 show_link(d, ui, i, k, link, wish);
             }
             if !dial.links.is_empty() {
+                show_follow(d, ui, i, wish);
                 ui.separator();
             }
             if dial.links.len() >= LINKS {
@@ -1593,6 +1646,51 @@ fn show_choices(
     }
     *wish = Some(Wish::Dial(i, dial, false));
     (None, true)
+}
+
+/// The sound that turns a knob, and how far.
+fn show_follow(d: &Drawing, ui: &mut Ui, i: usize, wish: &mut Option<Wish>) {
+    let dial = &d.dials[i];
+    let mut follows = dial.follows;
+    let mut slides = false;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Turned by the sound").size(12.5).color(skin().text));
+    });
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.add_space(9.0);
+        if choice(ui, "No", follows.is_none()).clicked() {
+            follows = None;
+        }
+        for part in Part::ALL {
+            let on = follows.is_some_and(|f| f.part == part);
+            if choice(ui, part.name(), on).clicked() {
+                let reach = follows.map(|f| f.reach);
+                let new = Follow::new(part, d.rest_of(i).unwrap_or(0.0));
+                follows = Some(Follow { reach: reach.unwrap_or(new.reach), ..new });
+            }
+        }
+        ui.add_space(8.0);
+    });
+    if let Some(f) = &mut follows {
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let (r, _) = ui.allocate_exact_size(vec2(42.0, 18.0), Sense::hover());
+            let font = FontId::proportional(11.0);
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "reach", font, skin().faint);
+            slides = slider(ui, 150.0, &mut f.reach, -1.0..=1.0).dragged();
+            ui.add_space(8.0);
+            let value = format!("{:+.0} %", f.reach * 100.0);
+            ui.label(RichText::new(value).size(11.0).color(skin().text));
+        });
+    }
+    ui.add_space(5.0);
+    if follows != dial.follows {
+        *wish = Some(Wish::Dial(i, Dial { follows, ..dial.clone() }, slides));
+    }
 }
 
 /// Something that a knob moves: from where, to where, and how to be rid of it.
@@ -1699,14 +1797,22 @@ fn grant(app: &mut App, wish: Wish) {
         Wish::DropAll => app.drop_loops(true),
         Wish::Dial(i, dial, slides) => {
             let name = format!("Knob {}", i + 1);
+            let old = &app.drawing.dials[i];
+            let (same, starts) = (old.links == dial.links, old.follows.is_none());
             if slides {
                 app.hold(icons::live, "Range of a knob", &name);
+            } else if same {
+                app.remember_on(icons::live, "Change the sound that turns it", &name);
             } else {
                 app.remember_on(icons::live, "Change what it moves", &name);
-                if let Some(live) = &mut app.live {
+            }
+            if let Some(live) = &mut app.live {
+                if !slides && !same {
                     // It points at the drawing again.
                     live.asked[i] = None;
                 }
+                // Who asks for the sound wants to see what it does.
+                live.hears |= starts && dial.follows.is_some();
             }
             app.drawing.dials[i] = dial;
         }

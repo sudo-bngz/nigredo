@@ -13,7 +13,7 @@ const MELT: usize = 132;
 const HOP: usize = (RATE / 100) as usize;
 
 /// What a track can be asked for, in the order of the jacks of its module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Part {
     Level,
     Kick,
@@ -26,6 +26,17 @@ pub enum Part {
 impl Part {
     pub const ALL: [Self; 6] =
         [Self::Level, Self::Kick, Self::Bass, Self::Mids, Self::Hats, Self::Highs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Level => "Level",
+            Self::Kick => "Kick",
+            Self::Bass => "Bass",
+            Self::Mids => "Mids",
+            Self::Hats => "Hats",
+            Self::Highs => "Highs",
+        }
+    }
 }
 
 pub struct Track {
@@ -200,32 +211,52 @@ impl Track {
 }
 
 /// A second-order filter, with the usual coefficients.
-fn filter(sound: &[f32], b: [f32; 3], a: [f32; 3]) -> Vec<f32> {
-    let [b0, b1, b2] = b.map(|v| v / a[0]);
-    let (a1, a2) = (a[1] / a[0], a[2] / a[0]);
-    let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
-    sound
-        .iter()
-        .map(|&x| {
-            let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
-            (x2, x1, y2, y1) = (x1, x, y1, y);
-            y
-        })
-        .collect()
+pub(crate) struct Filter {
+    b: [f32; 3],
+    a: [f32; 2],
+    /// The last two samples that came in, and those that went out.
+    x: [f32; 2],
+    y: [f32; 2],
+}
+
+impl Filter {
+    fn new(b: [f32; 3], a: [f32; 3]) -> Self {
+        Self { b: b.map(|v| v / a[0]), a: [a[1] / a[0], a[2] / a[0]], x: [0.0; 2], y: [0.0; 2] }
+    }
+
+    pub fn low_pass(rate: f32, hertz: f32) -> Self {
+        let (sin, cos) = (TAU * hertz / rate).sin_cos();
+        let alpha = sin / std::f32::consts::SQRT_2;
+        let b = (1.0 - cos) / 2.0;
+        Self::new([b, 1.0 - cos, b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    }
+
+    pub fn high_pass(rate: f32, hertz: f32) -> Self {
+        let (sin, cos) = (TAU * hertz / rate).sin_cos();
+        let alpha = sin / std::f32::consts::SQRT_2;
+        let b = (1.0 + cos) / 2.0;
+        Self::new([b, -1.0 - cos, b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    }
+
+    pub fn next(&mut self, x: f32) -> f32 {
+        let ([b0, b1, b2], [a1, a2]) = (self.b, self.a);
+        let ([x1, x2], [y1, y2]) = (self.x, self.y);
+        let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        (self.x, self.y) = ([x, x1], [y, y1]);
+        y
+    }
+
+    fn through(mut self, sound: &[f32]) -> Vec<f32> {
+        sound.iter().map(|x| self.next(*x)).collect()
+    }
 }
 
 fn low_pass(sound: &[f32], hertz: f32) -> Vec<f32> {
-    let (sin, cos) = (TAU * hertz / RATE as f32).sin_cos();
-    let alpha = sin / std::f32::consts::SQRT_2;
-    let b = (1.0 - cos) / 2.0;
-    filter(sound, [b, 1.0 - cos, b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    Filter::low_pass(RATE as f32, hertz).through(sound)
 }
 
 fn high_pass(sound: &[f32], hertz: f32) -> Vec<f32> {
-    let (sin, cos) = (TAU * hertz / RATE as f32).sin_cos();
-    let alpha = sin / std::f32::consts::SQRT_2;
-    let b = (1.0 + cos) / 2.0;
-    filter(sound, [b, -1.0 - cos, b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    Filter::high_pass(RATE as f32, hertz).through(sound)
 }
 
 /// The root mean square, every hundredth of a second and over two of them: a
