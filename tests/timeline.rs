@@ -25,7 +25,15 @@ fn band() -> Mark {
         .collect();
     let ink = Ink::Colour([200, 30, 30]);
     let settings = Settings { tool: Tool::Ink, ink, size: 60.0, chaos: 0.0, ..Settings::default() };
-    Mark { settings, patch: None, samples, centre: pt(100.0, 100.0), again: None }
+    Mark {
+        settings,
+        patch: None,
+        samples,
+        centre: pt(100.0, 100.0),
+        again: None,
+        place: None,
+        twin: None,
+    }
 }
 
 fn drawing() -> Drawing {

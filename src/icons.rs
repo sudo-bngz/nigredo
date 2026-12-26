@@ -204,6 +204,45 @@ pub fn bristle(p: &Painter, r: Rect, c: Color32) {
     }
 }
 
+/// The arrow that chooses.
+pub fn arrow(p: &Painter, r: Rect, c: Color32) {
+    fill(p, r, c, &[(6.0, 2.5), (18.5, 14.0), (6.0, 19.5)]);
+    line(p, r, 2.6, c, &[(11.0, 13.0), (14.5, 21.0)]);
+}
+
+pub fn brush(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 2.6, c, &[(21.0, 3.0), (12.5, 11.5)]);
+    fill(p, r, c, &[(9.5, 11.0), (13.5, 15.0), (10.0, 19.0), (3.0, 21.0), (5.5, 14.0)]);
+}
+
+pub fn eraser(p: &Painter, r: Rect, c: Color32) {
+    fill(p, r, c, &[(14.0, 3.0), (21.0, 10.0), (15.0, 16.0), (8.0, 9.0)]);
+    let rest = [(8.0, 9.0), (3.0, 14.0), (8.5, 19.5), (11.5, 19.5), (15.0, 16.0)];
+    line(p, r, 1.5, c, &rest);
+    line(p, r, 1.5, c, &[(8.5, 20.5), (21.0, 20.5)]);
+}
+
+pub fn straight(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 2.0, c, &[(4.0, 20.0), (20.0, 4.0)]);
+}
+
+pub fn rectangle(p: &Painter, r: Rect, c: Color32) {
+    line(p, r, 1.8, c, &[(3.0, 5.5), (21.0, 5.5), (21.0, 18.5), (3.0, 18.5), (3.0, 4.6)]);
+}
+
+pub fn ellipse(p: &Painter, r: Rect, c: Color32) {
+    let size = Vec2::new(9.0, 7.5) * (r.width() / 24.0);
+    let stroke = Stroke::new(1.8, c);
+    p.add(eframe::egui::epaint::EllipseShape::stroke(at(r, 12.0, 12.0), size, stroke));
+}
+
+pub fn bucket(p: &Painter, r: Rect, c: Color32) {
+    fill(p, r, c, &[(4.0, 12.5), (17.0, 11.0), (10.5, 18.5)]);
+    line(p, r, 1.6, c, &[(10.0, 4.0), (18.0, 11.5), (10.5, 19.0), (3.0, 12.0), (12.0, 3.0)]);
+    p.circle_filled(at(r, 20.5, 18.5), 2.0 * r.width() / 24.0, c);
+    fill(p, r, c, &[(20.5, 13.0), (22.2, 17.6), (18.8, 17.6)]);
+}
+
 pub fn mic(p: &Painter, r: Rect, c: Color32) {
     p.rect_filled(Rect::from_min_max(at(r, 9.0, 2.0), at(r, 15.0, 14.0)), 3.0, c);
     let cradle: Vec<_> = (0..=10)

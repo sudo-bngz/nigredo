@@ -8,6 +8,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::chance::Chance;
 use crate::geometry::{Contour, Point, Station, capsule, pt, simplify, space_evenly};
+use crate::mark::ROUND;
 use crate::patch::Kind;
 
 /// The knobs of a tool. They are read again at every step of the trail.
@@ -51,6 +52,11 @@ pub fn by_kind(kind: Kind) -> Option<Tool> {
         Kind::Roots => |t, _, d, c| roots(t, d, c),
         Kind::Bristle => |t, _, d, c| bristle(t, d, c),
         Kind::Mic => |_, raw, d, c| mic(raw, d, c),
+        Kind::Brush => |t, _, d, c| brush(t, d, c),
+        Kind::Line => |_, raw, d, c| line(raw, d, c),
+        Kind::Rectangle => |_, raw, d, c| rectangle(raw, d, c),
+        Kind::Ellipse => |_, raw, d, c| ellipse(raw, d, c),
+        Kind::Fill => |_, raw, _, _| fill(raw),
         _ => return None,
     })
 }
@@ -82,8 +88,98 @@ fn hard(points: Vec<Point>) -> Contour {
 }
 
 fn ink(trail: &[Station], d: &Dials, chance: &mut Chance) -> Vec<Body> {
+    stroke(d.stations(trail, 3.0), d, chance)
+}
+
+/// The same width everywhere, unless the hand is asked for its weight.
+fn brush(trail: &[Station], d: &Dials, chance: &mut Chance) -> Vec<Body> {
+    let mut stations = d.stations(trail, 3.0);
+    if d.curved {
+        stations.iter_mut().for_each(|st| st.weight = (d.weight)(st));
+    }
+    stroke(stations, d, chance)
+}
+
+fn line(raw: &[Station], d: &Dials, chance: &mut Chance) -> Vec<Body> {
+    let (Some(&from), Some(&to)) = (raw.first(), raw.last()) else {
+        return Vec::new();
+    };
+    let steps = (from.at.distance(to.at) / 6.0).ceil().clamp(1.0, 400.0) as usize;
+    let along = |i: usize| {
+        let t = i as f32 / steps as f32;
+        let mut st = Station { at: from.at.lerp(to.at, t), ..to };
+        st.weight = (d.weight)(&st);
+        st
+    };
+    stroke((0..=steps).map(along).collect(), d, chance)
+}
+
+/// What the hand has opened between two corners: its middle and its two halves.
+fn frame(raw: &[Station]) -> Option<(Point, f32, f32, Station)> {
+    let (from, to) = (raw.first()?, raw.last()?);
+    let (w, h) = ((to.at.x - from.at.x).abs() / 2.0, (to.at.y - from.at.y).abs() / 2.0);
+    (w > 0.2 || h > 0.2).then(|| (from.at.lerp(to.at, 0.5), w, h, *to))
+}
+
+/// An outline that chance shakes, or does not touch when there is none.
+fn shaken(points: Vec<Point>, d: &Dials, born: Station, chance: &mut Chance) -> Vec<Body> {
+    let chaos = (d.chaos)(&born);
+    let points = if chaos > 0.0 {
+        let closed = points.iter().chain(points.first());
+        let trail: Vec<Station> = closed.map(|at| Station { at: *at, ..born }).collect();
+        let near = |st: &Station| st.at.polar(chance.unit() * TAU, chance.unit() * chaos * 14.0);
+        space_evenly(&trail, 9.0).iter().map(near).collect()
+    } else {
+        points
+    };
+    vec![Body::styled(vec![hard(points)], d, born)]
+}
+
+fn rectangle(raw: &[Station], d: &Dials, chance: &mut Chance) -> Vec<Body> {
+    let Some((c, w, h, born)) = frame(raw) else {
+        return Vec::new();
+    };
+    let r = (d.size)(&born).clamp(0.0, 1.0) * w.min(h);
+    let points = if r < 0.2 {
+        vec![pt(c.x - w, c.y - h), pt(c.x + w, c.y - h), pt(c.x + w, c.y + h), pt(c.x - w, c.y + h)]
+    } else {
+        const SIDES: usize = 24;
+        let corners = [(-1.0, -1.0, 2.0), (1.0, -1.0, 3.0), (1.0, 1.0, 0.0), (-1.0, 1.0, 1.0)];
+        let corner = |(x, y, quarter): (f32, f32, f32)| {
+            let middle = pt(c.x + x * (w - r), c.y + y * (h - r));
+            (0..=SIDES)
+                .map(move |i| middle.polar((quarter + i as f32 / SIDES as f32) * PI / 2.0, r))
+        };
+        corners.into_iter().flat_map(corner).collect()
+    };
+    shaken(points, d, born, chance)
+}
+
+fn ellipse(raw: &[Station], d: &Dials, chance: &mut Chance) -> Vec<Body> {
+    let Some((c, w, h, born)) = frame(raw) else {
+        return Vec::new();
+    };
+    let sides = (d.size)(&born).round() as u32;
+    let sides = if sides >= ROUND { 120 } else { sides.max(3) };
+    // The first corner is at the top.
+    let angle = |i: u32| TAU * i as f32 / sides as f32 - PI / 2.0;
+    let points = (0..sides).map(|i| pt(c.x + angle(i).cos() * w, c.y + angle(i).sin() * h));
+    shaken(points.collect(), d, born, chance)
+}
+
+/// It is an outline already, and a line around it would make no sense.
+fn fill(raw: &[Station]) -> Vec<Body> {
+    match raw {
+        [first, _, _, ..] => {
+            let points = raw.iter().map(|st| st.at).collect();
+            vec![Body::filled(vec![hard(points)], *first)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn stroke(mut line: Vec<Station>, d: &Dials, chance: &mut Chance) -> Vec<Body> {
     let (mut dx, mut dy, mut swell) = (0.0, 0.0, 0.0);
-    let mut line = d.stations(trail, 3.0);
     let Some(&born) = line.first() else {
         return Vec::new();
     };
