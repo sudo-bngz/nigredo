@@ -1,7 +1,8 @@
 name: release
 
-# A tag that begins with v makes a draft of a release, with the program for each
-# system. Pull requests that touch the packages only build them.
+# The button "Run workflow", or a tag such as v1.2.3, makes a draft of a release, with
+# the program for each system. That is where the version comes from: there is nothing
+# to change in the sources. Pull requests that touch the packages only build them.
 on:
   push:
     tags: ["v*"]
@@ -13,6 +14,10 @@ on:
       - Cargo.toml
       - Cargo.lock
   workflow_dispatch:
+    inputs:
+      version:
+        description: The version of the release, such as 1.2.3
+        required: true
 
 permissions:
   contents: read
@@ -29,13 +34,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: read
+        env:
+          ASKED: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
-            exit 1
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+          elif [ -n "$ASKED" ]; then
+            version=${ASKED#v}
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+              echo "::error::v$version is taken already. Choose the next number."
+              exit 1
+            fi
+          else
+            version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
           fi
+          packaging/version.py "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -56,6 +71,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - shell: bash
+        run: python3 packaging/version.py "$VERSION" || python packaging/version.py "$VERSION"
 
       - if: matrix.name == 'linux'
         run: |
@@ -97,13 +114,14 @@ jobs:
           if-no-files-found: error
 
   draft:
-    if: github.ref_type == 'tag'
+    if: github.event_name != 'pull_request'
     needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -111,7 +129,7 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      # Only you see it until you press Publish.
+      # Only you see it until you press Publish. The tag is made then, if there is none.
       - run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
-            --title "Nigredo ${GITHUB_REF_NAME#v}" --notes-file packaging/notes.md --generate-notes
+          gh release create "v$VERSION" dist/* --draft --target "$GITHUB_SHA" \
+            --title "Nigredo $VERSION" --notes-file packaging/notes.md --generate-notes
