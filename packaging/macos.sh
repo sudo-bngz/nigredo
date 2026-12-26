@@ -25,6 +25,7 @@ for size in 16 32 128 256 512; do
     sips -z $double $double packaging/icon.png --out "$icons/icon_${size}x$size@2x.png" >/dev/null
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/nigredo.icns"
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 python3 packaging/licences.py aarch64-apple-darwin >"$app/Contents/Resources/THIRD-PARTY.txt"
 
 cat >"$app/Contents/Info.plist" <<PLIST

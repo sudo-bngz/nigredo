@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "A sketching instrument for the shapeless first stage of an idea"
 repository = "https://github.com/sudo-bngz/nigredo"
+license = "MIT"
 publish = false
 default-run = "nigredo"
 
