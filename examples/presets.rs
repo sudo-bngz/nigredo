@@ -33,7 +33,15 @@ fn main() -> std::io::Result<()> {
             })
             .collect();
         let patch = Some(Arc::new((preset.make)()));
-        drawing.draw(Mark { settings: Settings::default(), patch, samples, centre, again: None });
+        drawing.draw(Mark {
+            settings: Settings::default(),
+            patch,
+            samples,
+            centre,
+            again: None,
+            place: None,
+            twin: None,
+        });
     }
     let sheet = (COLUMNS as f32 * CELL, PRESETS.len().div_ceil(COLUMNS) as f32 * CELL);
     let (width, height) = (sheet.0 as u32 * 2 / 3, sheet.1 as u32 * 2 / 3);

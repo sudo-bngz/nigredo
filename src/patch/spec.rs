@@ -152,6 +152,30 @@ macro_rules! tool {
     };
 }
 
+/// A tool that is only as strange as it is asked to be.
+macro_rules! plain {
+    ($name:literal, $about:literal, $knobs:expr, $switches:expr) => {
+        const {
+            &Spec {
+                name: $name,
+                about: $about,
+                group: Group::Create,
+                knobs: $knobs,
+                switches: $switches,
+                inputs: GESTURE_IN,
+                outputs: INK_OUT,
+            }
+        }
+    };
+}
+
+/// The knobs of a tool that has a width.
+const WIDE: &[Knob] = &[
+    knob("Width", 1.0, 200.0, 12.0, Square),
+    knob("Chaos", 0.0, 1.0, 0.0, Linear),
+    knob("Weight", 0.0, 3.0, 1.0, Linear),
+];
+
 macro_rules! affect {
     ($name:literal, $about:literal, $knobs:expr, $switches:expr) => {
         const {
@@ -185,7 +209,7 @@ macro_rules! control {
 }
 
 impl Kind {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 36] = [
         Self::Hand,
         Self::Shape,
         Self::Speed,
@@ -197,6 +221,11 @@ impl Kind {
         Self::Roots,
         Self::Bristle,
         Self::Mic,
+        Self::Brush,
+        Self::Line,
+        Self::Rectangle,
+        Self::Ellipse,
+        Self::Fill,
         Self::Mirror,
         Self::Kaleidoscope,
         Self::Echo,
@@ -261,6 +290,26 @@ impl Kind {
             Self::Roots => tool!("Roots", "branches that grow", "Size", &[]),
             Self::Bristle => tool!("Dry Brush", "hairs that run out of ink", "Width", &[]),
             Self::Mic => tool!("Mic Shapes", "a line shaken by sound", "Height", LINE_TYPE),
+            Self::Brush => plain!(
+                "Brush",
+                "round and plain",
+                WIDE,
+                &[Switch { options: &["Even", "Pressed"], rest: 0 }]
+            ),
+            Self::Line => plain!("Line", "straight, from end to end", WIDE, &[]),
+            Self::Rectangle => plain!(
+                "Rectangle",
+                "from corner to corner",
+                &[knob("Round", 0.0, 1.0, 0.0, Linear), knob("Chaos", 0.0, 1.0, 0.0, Linear)],
+                &[]
+            ),
+            Self::Ellipse => plain!(
+                "Ellipse",
+                "round, or 3 to 12 sides",
+                &[knob("Sides", 3.0, 13.0, 13.0, Whole), knob("Chaos", 0.0, 1.0, 0.0, Linear)],
+                &[]
+            ),
+            Self::Fill => plain!("Fill", "what the hand goes round", &[], &[]),
             Self::Mirror => affect!(
                 "Mirror",
                 "left and right, top and bottom",

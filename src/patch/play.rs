@@ -307,7 +307,8 @@ impl<'a> Player<'a> {
             chaos: &|at| self.knob(m, 1, at),
             weight: &|at| self.knob(m, 2, at),
             // Spacing cannot change on the way, or everything would shift.
-            pace: m.kind.spec().knobs[0].value(m.knobs.first().copied().unwrap_or(0.5)),
+            pace: (m.kind.spec().knobs.first())
+                .map_or(0.0, |k| k.value(m.knobs.first().copied().unwrap_or(0.5))),
             line: self.env.line,
             curved: self.switch(m, 0) == 0,
         };

@@ -314,7 +314,15 @@ mod tests {
         });
         let settings = Settings { tool: Tool::Ink, size: 9.0, ..Settings::default() };
         let samples = samples.collect();
-        d.draw(Mark { settings, patch: None, samples, centre: pt(80.0, 60.0), again: None });
+        d.draw(Mark {
+            settings,
+            patch: None,
+            samples,
+            centre: pt(80.0, 60.0),
+            again: None,
+            place: None,
+            twin: None,
+        });
         if moves {
             d.layers[0].effects = vec![nigredo::Effect::new(nigredo::Filter::Glitch)];
         }

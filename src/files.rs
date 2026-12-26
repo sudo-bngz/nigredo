@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nigredo::dial::{DIALS, Dial};
 use nigredo::live::Scene;
 use nigredo::project::{EXTENSION, Project, Stand, Version, replace};
 use nigredo::track::Track;
@@ -28,6 +29,7 @@ pub struct Print {
     pub layers: Vec<Layer>,
     pub groups: Vec<Group>,
     pub scenes: Vec<Scene>,
+    pub dials: [Dial; DIALS],
     pub effects: Vec<Effect>,
     pub patches: Vec<Stand>,
     pub seed: u64,
@@ -48,6 +50,7 @@ impl PartialEq for Print {
         };
         (self.seed, self.paper, self.sheet, self.beat) == (o.seed, o.paper, o.sheet, o.beat)
             && self.versions == o.versions
+            && self.dials == o.dials
             && self.patches == o.patches
             && self.groups == o.groups
             && self.scenes == o.scenes
