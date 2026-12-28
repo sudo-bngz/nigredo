@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::dial::{self, Dial};
 use crate::drawing::{Clock, Drawing};
 use crate::effect::{Effect, number};
-use crate::geometry::{Bounds, Point, pt};
+use crate::geometry::{Bounds, Placement, Point, pt};
 use crate::layer::{Blend, Group, Layer, Placed};
 use crate::live::Scene;
 use crate::mark::{Again, Colour, Mark, Sample, Settings};
@@ -21,7 +21,7 @@ use crate::patch::Patch;
 use crate::timeline::{Clip, Lane};
 
 /// Grows when older versions could no longer read the files.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 pub const EXTENSION: &str = "nigredo";
 
 /// Everything that a file brings back.
@@ -221,6 +221,11 @@ struct FileMark {
     centre: [f32; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     again: Option<Again>,
+    /// Where it was moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<Placement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    twin: Option<usize>,
     /// Across, down, time, pressure and sound of each reading.
     samples: Vec<(f32, f32, f32, Option<f32>, f32)>,
 }
@@ -535,6 +540,8 @@ fn write_mark(p: &Placed, shelf: &mut Shelf) -> FileMark {
         patch: m.patch.as_ref().map(|p| shelf.place(p)),
         centre: [m.centre.x, m.centre.y],
         again: m.again,
+        place: m.place,
+        twin: m.twin,
         samples: m.samples.iter().map(|s| (s.at.x, s.at.y, s.time, s.pressure, s.sound)).collect(),
     }
 }
@@ -559,6 +566,8 @@ fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) 
         samples,
         centre: Point { x, y },
         again: m.again.map(repaired_again),
+        place: m.place.filter(Placement::is_sane),
+        twin: m.twin,
     };
     // Leaves room for the marks to come.
     Placed { id: m.id.min(usize::MAX / 2), maker: m.maker, mark: Arc::new(mark) }
@@ -678,6 +687,8 @@ fn repaired(s: Settings) -> Settings {
         glitch: share(s.glitch, 0.0),
         fade: share(s.fade, 0.0),
         sound: share(s.sound, 0.0),
+        round: share(s.round, 0.0),
+        sides: s.sides.clamp(3, crate::mark::ROUND),
         ..s
     }
 }

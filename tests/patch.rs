@@ -20,6 +20,8 @@ fn mark(patch: Patch) -> Mark {
         samples,
         centre: pt(300.0, 200.0),
         again: None,
+        place: None,
+        twin: None,
     }
 }
 

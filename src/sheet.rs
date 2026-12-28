@@ -152,6 +152,8 @@ mod tests {
                     samples,
                     centre: centre_was,
                     again: None,
+                    place: None,
+                    twin: None,
                 });
             }
             for sheet in SHEETS {

@@ -226,7 +226,7 @@ fn arc(c: Point, r: f32, from: f32, to: f32) -> Vec<Point> {
 }
 
 /// Moves, turns, flips and scales points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
     x: [f32; 3],
     y: [f32; 3],
@@ -250,6 +250,24 @@ impl Placement {
         self.x[2] += x;
         self.y[2] += y;
         self
+    }
+
+    /// This one, and then another.
+    pub fn then(&self, next: &Self) -> Self {
+        let ([a, b, e], [c, d, f]) = (self.x, self.y);
+        let row = |[p, q, r]: [f32; 3]| [p * a + q * c, p * b + q * d, p * e + q * f + r];
+        Self { x: row(next.x), y: row(next.y) }
+    }
+
+    /// How much bigger it makes things.
+    pub fn scale(&self) -> f32 {
+        (self.x[0] * self.y[1] - self.x[1] * self.y[0]).abs().sqrt()
+    }
+
+    /// Whether something is left of what it moves.
+    pub fn is_sane(&self) -> bool {
+        self.x.iter().chain(&self.y).all(|v| v.is_finite() && v.abs() < 1e6)
+            && (1e-4..1e4).contains(&self.scale())
     }
 
     /// Where a point was before. Nothing here makes everything flat.

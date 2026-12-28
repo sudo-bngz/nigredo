@@ -23,7 +23,15 @@ fn mark(patch: Option<Patch>, y: f32) -> Mark {
         })
         .collect();
     let settings = Settings { ink: Ink::Colour([200, 60, 30]), size: 12.0, ..Settings::default() };
-    Mark { settings, patch: patch.map(Arc::new), samples, centre: pt(150.0, 100.0), again: None }
+    Mark {
+        settings,
+        patch: patch.map(Arc::new),
+        samples,
+        centre: pt(150.0, 100.0),
+        again: None,
+        place: None,
+        twin: None,
+    }
 }
 
 fn at(m: &Mark, now: f32) -> Vec<Shape> {

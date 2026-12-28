@@ -129,12 +129,20 @@ fn wave(centre: Point, width: f32, height: f32) -> Vec<Sample> {
 }
 
 fn by_hand(settings: Settings, samples: Vec<Sample>, centre: Point) -> Mark {
-    Mark { settings, patch: None, samples, centre, again: None }
+    Mark { settings, patch: None, samples, centre, again: None, place: None, twin: None }
 }
 
 fn patched(patch: Patch, ink: Colour, samples: Vec<Sample>, centre: Point) -> Mark {
     let settings = Settings { ink: Ink::Colour(ink), ..Settings::default() };
-    Mark { settings, patch: Some(Arc::new(patch)), samples, centre, again: None }
+    Mark {
+        settings,
+        patch: Some(Arc::new(patch)),
+        samples,
+        centre,
+        again: None,
+        place: None,
+        twin: None,
+    }
 }
 
 fn preset(name: &str) -> &'static Preset {

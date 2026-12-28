@@ -98,5 +98,13 @@ fn mark(i: usize, patch: Arc<Patch>) -> Mark {
         .collect();
     let ink = Ink::Colour([(i * 37 % 256) as u8, 40, 120]);
     let settings = Settings { ink, size: 24.0, opacity: 0.8, ..Settings::default() };
-    Mark { settings, patch: Some(patch), samples, centre: pt(600.0, 375.0), again: None }
+    Mark {
+        settings,
+        patch: Some(patch),
+        samples,
+        centre: pt(600.0, 375.0),
+        again: None,
+        place: None,
+        twin: None,
+    }
 }

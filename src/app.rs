@@ -27,8 +27,10 @@ use crate::history::{Done, History, Moment};
 use crate::icons::{self, Icon};
 use crate::layers::{self, Panel};
 use crate::music::{Music, OUTLINE};
+use crate::palette;
 use crate::projector::Projector;
 use crate::rack::{self, Follows, Live, Rack, Tabs, Wish};
+use crate::select::Select;
 use crate::sheet::{self, Sheet};
 use crate::stage;
 use crate::surface::{Plates, Surface};
@@ -41,6 +43,9 @@ f v i b s    shapes, speed, ink, blots, shards
 l w g u a    letters, web, roots, brush, audio
 up down      size
 left right   chaos
+shift v b x  select, plain brush, eraser
+shift l r e  line, rectangle, ellipse: shift again keeps them even
+shift f      fill what is around a point
 o            style: fill or line
 x            foreground or background color
 t            opacity: 100, 50, 15
@@ -104,6 +109,11 @@ pub struct App {
     pub line_weight: f32,
     /// Hides a mark until it is finished.
     pub blind: bool,
+    /// The brush has the colour of the paper until another tool is chosen.
+    pub erasing: bool,
+    /// How wide the plain brush and the line are, beside the size of the others.
+    widths: [f32; 3],
+    pub select: Select,
     /// The mark under the hand.
     pub wet: Option<Mark>,
     pub surface: Option<Surface>,
@@ -125,9 +135,9 @@ pub struct App {
     /// The opacity of the layer is being dragged.
     fading: bool,
     /// Where the sheet lies in the window.
-    canvas: Rect,
+    pub canvas: Rect,
     /// The whole space around it.
-    table: Rect,
+    pub table: Rect,
     /// A drawing for the window was opened, and has to find its middle.
     adrift: bool,
     /// The part of the plane that it shows.
@@ -208,6 +218,13 @@ impl App {
             colour: [0; 3],
             line_weight: 2.0,
             blind: false,
+            erasing: false,
+            widths: [
+                Settings::default().size,
+                palette::first_width(Tool::Brush),
+                palette::first_width(Tool::Line),
+            ],
+            select: Select::default(),
             wet: None,
             surface: None,
             plates: Plates::default(),
@@ -272,6 +289,7 @@ impl App {
             layers: d.layers.clone(),
             groups: d.groups.clone(),
             scenes: d.scenes.clone(),
+            dials: d.dials.clone(),
             effects: d.effects.clone(),
             // One that nobody touched comes and goes with the toolbar.
             patches: self.bench.stands()[..]
@@ -460,6 +478,8 @@ impl App {
             let shown = self.panel.open && !self.panel.history;
             (self.panel.open, self.panel.history) = (!shown, false);
         }
+        self.select_keys(ui);
+        palette::keys(self, ui);
         if self.wet.is_none() {
             layers::keys(self, ui);
         }
@@ -884,6 +904,17 @@ impl App {
             self.add_module(tool.kind());
         } else {
             self.playing = false;
+            self.select.on = false;
+            if std::mem::take(&mut self.erasing) {
+                self.settings.ink = Ink::Colour(self.colour);
+            }
+            let place = |tool: Tool| match tool {
+                Tool::Brush => 1,
+                Tool::Line => 2,
+                _ => 0,
+            };
+            self.widths[place(self.settings.tool)] = self.settings.size;
+            self.settings.size = self.widths[place(tool)];
             self.settings.tool = tool;
         }
     }
@@ -1103,7 +1134,7 @@ impl App {
     }
 
     /// Many marks change at once: another thread draws them until the hand rests.
-    fn tune(&mut self) {
+    pub fn tune(&mut self) {
         // The lens follows it anyway.
         if self.lens.is_some() {
             return;
@@ -1287,6 +1318,7 @@ impl App {
     }
 
     pub fn swap_ink(&mut self) {
+        self.erasing = false;
         self.settings.ink = match self.settings.ink {
             Ink::Colour(_) => Ink::Paper,
             Ink::Paper => Ink::Colour(self.colour),
@@ -1537,6 +1569,12 @@ impl App {
                         self.pick(ui.ctx(), at);
                         continue;
                     }
+                    if self.select.on {
+                        self.settle();
+                        let at = self.on_sheet(pos);
+                        self.select_press(pos, at, modifiers.shift);
+                        continue;
+                    }
                     self.maker = self.playing.then(|| self.bench.id());
                     self.settle();
                     let layer = &self.drawing.layers[self.drawing.active];
@@ -1548,6 +1586,12 @@ impl App {
                     if let Some(surface) = &mut self.surface {
                         surface.expect(self.settings.ink == Ink::Paper);
                     }
+                    if self.settings.tool == Tool::Fill && !self.playing {
+                        let at = self.on_sheet(pos);
+                        self.maker = None;
+                        self.fill(at, time);
+                        continue;
+                    }
                     let again = stage::again(self);
                     self.wet = Some(Mark {
                         settings: self.settings,
@@ -1555,6 +1599,8 @@ impl App {
                         samples: Vec::new(),
                         centre: sheet::centre(self.place),
                         again,
+                        place: None,
+                        twin: None,
                     });
                     self.note.clear();
                     if let Some(note) = stage::unseen(self) {
@@ -1572,13 +1618,21 @@ impl App {
                     self.sample(pos, time);
                 }
                 Event::PointerMoved(pos) => {
+                    if self.select.holds() {
+                        let at = self.on_sheet(pos);
+                        self.select_drag(at, ui.input(|i| i.modifiers.shift));
+                    }
                     self.sample(pos, time);
                     time += step;
                 }
                 Event::PointerButton { button: PointerButton::Primary, pressed: false, .. } => {
+                    self.select_lift();
                     self.lift();
                 }
-                Event::WindowFocused(false) => self.lift(),
+                Event::WindowFocused(false) => {
+                    self.select_lift();
+                    self.lift();
+                }
                 _ => {}
             }
         }
@@ -1621,8 +1675,17 @@ impl App {
 
     fn sample(&mut self, pos: Pos2, time: f64) {
         let sound = self.sound();
-        let at = self.on_sheet(pos);
+        let mut at = self.on_sheet(pos);
+        let steady = self.ctx.input(|i| i.modifiers.shift);
         if let Some(mark) = &mut self.wet {
+            let tool = mark.settings.tool;
+            if let Some(first) = mark.samples.first()
+                && steady
+                && tool.is_stretched()
+                && mark.patch.is_none()
+            {
+                at = palette::straighten(tool, first.at, at);
+            }
             mark.samples.push(Sample {
                 at,
                 time: time as f32,
@@ -1632,7 +1695,7 @@ impl App {
         }
     }
 
-    fn lift(&mut self) {
+    pub fn lift(&mut self) {
         let Some(mark) = self.wet.take() else {
             return;
         };
@@ -1719,6 +1782,9 @@ impl App {
         if self.panel.open {
             free.max.x = self.panel.area(free).left();
         }
+        if self.bar && palette::area(free).is_some() {
+            free.min.x += palette::ROOM;
+        }
         let r = sheet::fit(sheet::size(self.place), free.shrink(18.0));
         // On whole pixels, or the texture would be blurred.
         let scale = ui.pixels_per_point();
@@ -1772,12 +1838,14 @@ impl App {
         // The toolbar floats over the sheet, so hiding it moves nothing.
         let bar = Rect::from_min_size(table.min, vec2(table.width(), self.bar_height));
         let layers = self.panel.open.then(|| self.panel.area(self.free(table)));
+        let plain = palette::area(self.free(table)).filter(|_| self.bar);
         // The click that closes a menu must not leave a mark.
         let open = !Popup::is_any_open(ui.ctx())
             && ui.input(|i| i.pointer.latest_pos()).is_some_and(|p| {
                 table.contains(p)
                     && !(self.bar && bar.contains(p))
                     && !layers.is_some_and(|r| r.contains(p))
+                    && !plain.is_some_and(|r| r.contains(p))
                     && p.y
                         < self.floor(table)
                             - if self.floor(table) < table.bottom() { 4.0 } else { -1.0 }
@@ -1834,12 +1902,20 @@ impl App {
             self.tuner = None;
         }
         self.show_picked(ui);
+        self.show_selection(ui);
         if self.guides {
             sheet::guides(ui.painter(), self.canvas, self.sheet);
         }
         if open && response.contains_pointer() {
             let picks = self.picking || ui.input(|i| i.modifiers.alt);
-            let icon = if picks { CursorIcon::PointingHand } else { CursorIcon::Crosshair };
+            let pos = ui.input(|i| i.pointer.latest_pos()).unwrap_or_default();
+            let icon = if picks {
+                CursorIcon::PointingHand
+            } else if self.select.on {
+                self.select_cursor(pos)
+            } else {
+                CursorIcon::Crosshair
+            };
             ui.ctx().set_cursor_icon(icon);
         }
         if self.help {
@@ -1866,6 +1942,7 @@ impl App {
         // The hand may have let go of what it was turning.
         self.fading &= ui.input(|i| i.pointer.any_down());
         if self.bar {
+            palette::show(self, ui, self.free(table));
             self.bar_height = toolbar::show(self, ui, table);
         }
         if !self.note.is_empty() {

@@ -10,7 +10,7 @@ use eframe::egui::{
 use nigredo::export::LONGEST_SIDE;
 use nigredo::patch::Kind;
 use nigredo::track::Track;
-use nigredo::{Ink, Mirror, Settings, Tool};
+use nigredo::{Ink, Mirror, ROUND, Settings, Tool};
 
 use crate::app::{App, Next};
 use crate::icons::{self, Icon};
@@ -141,6 +141,7 @@ pub fn show(app: &mut App, ui: &mut Ui, canvas: Rect) -> f32 {
 enum Unit {
     Film,
     Music,
+    Select,
     Tool,
     Patch,
     Affect(usize),
@@ -156,8 +157,13 @@ fn units(app: &App) -> Vec<Unit> {
     if app.drawing.excerpt.is_some() || app.music.is_reading() {
         units.push(Unit::Music);
     }
-    units.push(if app.playing { Unit::Patch } else { Unit::Tool });
-    let on = AFFECTS.iter().enumerate().filter(|(_, a)| !app.playing && a.0.is_on(&app.settings));
+    units.push(match () {
+        () if app.select.on => Unit::Select,
+        () if app.playing => Unit::Patch,
+        () => Unit::Tool,
+    });
+    let draws = !app.playing && !app.select.on;
+    let on = AFFECTS.iter().enumerate().filter(|(_, a)| draws && a.0.is_on(&app.settings));
     units.extend(on.map(|(i, _)| Unit::Affect(i)));
     if app.blind {
         units.push(Unit::Blindness);
@@ -397,12 +403,20 @@ fn formats(app: &mut App, ui: &mut Ui) {
 
 fn options(app: &mut App, ui: &mut Ui, unit: Unit) {
     let first = if app.film.is_some() { unit == Unit::Film } else { false };
-    if !first && (app.film.is_some() || !matches!(unit, Unit::Tool | Unit::Patch)) {
+    if !first && (app.film.is_some() || !matches!(unit, Unit::Tool | Unit::Patch | Unit::Select)) {
         divider(ui);
     }
     match unit {
         Unit::Film => film_options(app, ui),
         Unit::Music => music_options(app, ui),
+        Unit::Select => {
+            title(ui, "Select");
+            app.select_options(ui);
+        }
+        Unit::Tool if app.erasing => {
+            title(ui, "Eraser");
+            width_option(&mut app.settings, ui);
+        }
         Unit::Tool => tool_options(&mut app.settings, ui),
         Unit::Patch => patch_options(app, ui),
         Unit::Affect(i) => affect_options(i, &mut app.settings, ui),
@@ -482,8 +496,32 @@ pub fn link(ui: &mut Ui, text: &str) -> Response {
 }
 
 fn tool_options(s: &mut Settings, ui: &mut Ui) {
-    let (_, _, name, _) = TOOLS.iter().find(|t| t.0 == s.tool).unwrap_or(&TOOLS[0]);
-    title(ui, name);
+    title(ui, s.tool.kind().spec().name);
+    match s.tool {
+        Tool::Brush => {
+            width_option(s, ui);
+            let hint = "The weight of a pen, or a slow hand, makes it wider";
+            if link(ui, if s.pressed { "Pressed" } else { "Even" }).on_hover_text(hint).clicked() {
+                s.pressed = !s.pressed;
+            }
+            return;
+        }
+        Tool::Line => return width_option(s, ui),
+        Tool::Rectangle => {
+            slider(ui, 70.0, &mut s.round, 0.0..=1.0);
+            return label(ui, "Round corners");
+        }
+        Tool::Ellipse => {
+            let mut sides = s.sides as f32;
+            slider(ui, 70.0, &mut sides, 3.0..=ROUND as f32);
+            s.sides = sides.round() as u32;
+            let said =
+                if s.sides >= ROUND { "Round".to_owned() } else { format!("{} sides", s.sides) };
+            return label(ui, &said);
+        }
+        Tool::Fill => return label(ui, "Click inside something: it fills up to its edges."),
+        _ => {}
+    }
     if matches!(s.tool, Tool::Shape | Tool::Speed | Tool::Mic) {
         if choice(ui, s.curved, icons::curved).on_hover_text("Curves").clicked() {
             s.curved = true;
@@ -499,7 +537,7 @@ fn tool_options(s: &mut Settings, ui: &mut Ui) {
         Tool::Ink | Tool::Bristle => "Width",
         Tool::Web => "Reach",
         Tool::Mic => "Height",
-        Tool::Blot | Tool::Shard | Tool::Type | Tool::Roots => "Size",
+        _ => "Size",
     };
     // Square root: fine control where small sizes live.
     let mut root = s.size.sqrt();
@@ -508,6 +546,13 @@ fn tool_options(s: &mut Settings, ui: &mut Ui) {
     label(ui, size);
     slider(ui, 70.0, &mut s.chaos, 0.0..=1.0);
     label(ui, "Chaos");
+}
+
+fn width_option(s: &mut Settings, ui: &mut Ui) {
+    let mut root = s.size.sqrt();
+    slider(ui, 90.0, &mut root, 1.0..=200f32.sqrt());
+    s.size = root * root;
+    label(ui, &format!("Width {:.0}", s.size));
 }
 
 fn affect_options(i: usize, s: &mut Settings, ui: &mut Ui) {

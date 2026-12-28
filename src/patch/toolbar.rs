@@ -16,6 +16,11 @@ impl Tool {
             Self::Roots => Kind::Roots,
             Self::Bristle => Kind::Bristle,
             Self::Mic => Kind::Mic,
+            Self::Brush => Kind::Brush,
+            Self::Line => Kind::Line,
+            Self::Rectangle => Kind::Rectangle,
+            Self::Ellipse => Kind::Ellipse,
+            Self::Fill => Kind::Fill,
         }
     }
 }
@@ -61,13 +66,25 @@ impl Patch {
     pub fn from_settings(s: &Settings) -> Self {
         let mut p = Self::ends();
         let tool = p.insert(s.tool.kind());
-        p.module_mut(tool).expect("just added").knobs[0] =
-            s.tool.kind().spec().knobs[0].position(s.size);
-        p.set(tool, "Chaos", s.chaos);
+        let first = match s.tool {
+            Tool::Rectangle => s.round,
+            Tool::Ellipse => s.sides as f32,
+            _ => s.size,
+        };
+        let knobs = s.tool.kind().spec().knobs;
+        if let Some(knob) = knobs.first() {
+            p.module_mut(tool).expect("just added").knobs[0] = knob.position(first);
+        }
+        if !s.tool.is_plain() {
+            p.set(tool, "Chaos", s.chaos);
+        }
+        if s.tool == Tool::Brush && s.pressed {
+            p.turn(tool, 0, 1);
+        }
         if !s.curved && matches!(s.tool, Tool::Shape | Tool::Speed | Tool::Mic) {
             p.turn(tool, 0, 1);
         }
-        if s.sound > 0.0 {
+        if s.sound > 0.0 && knobs.iter().any(|k| k.name == "Weight") {
             // Silence leaves what the sound does not decide, and the loudest
             // passages weigh two and a half times as much as none would.
             let sound = p.add(Kind::Sound);

@@ -311,7 +311,7 @@ impl Live {
         if let Some(wet) = wet.filter(|w| !w.samples.is_empty()) {
             let mine = d.layers_of(pad).iter().position(|i| *i == d.active)?;
             // Under the hand it is whole: it loops once it is let go.
-            let mark = Arc::new(Mark { again: None, ..wet.clone() });
+            let mark = Arc::new(Mark { again: None, place: None, twin: None, ..wet.clone() });
             only.layers.get_mut(mine)?.marks.push(Placed { id: d.next_id(), maker: None, mark });
         }
         only.layers.iter().any(|l| !l.marks.is_empty()).then_some(only)
@@ -400,7 +400,7 @@ struct Looper {
 }
 
 /// The pad that the hand draws on.
-fn under_hand(d: &Drawing) -> Pad {
+pub fn under_hand(d: &Drawing) -> Pad {
     let layer = &d.layers[d.active];
     layer.group.map_or(Pad::Layer(layer.id), Pad::Group)
 }
@@ -1894,6 +1894,8 @@ mod tests {
             samples,
             centre: pt(0.0, 0.0),
             again,
+            place: None,
+            twin: None,
         });
     }
 

@@ -103,6 +103,15 @@ your own. What is on the sheet is what is exported.
 
 ![A reel on its grey table, with guides](docs/format.png)
 
+### Plain tools
+
+On the left of the sheet: **Brush**, **Eraser**, **Line**, **Rectangle**, **Ellipse** and
+**Fill**, which leave nothing to chance, and **Select**, which moves, turns, resizes,
+recolors and copies any mark that is drawn. Their keys are `shift` with `b`, `x`, `l`,
+`r`, `e`, `f` and `v`. Holding `shift` while you draw keeps lines and shapes even.
+
+![The plain tools, and a circle that is being resized](docs/plain.png)
+
 Affects add up. Displace and Glitch belong to the drawing, not to the mark:
 everything is bent and cut in the same places.
 

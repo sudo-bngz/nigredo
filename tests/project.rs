@@ -5,7 +5,7 @@ use nigredo::Target;
 use nigredo::dial::{Follow, Link};
 use nigredo::effect::{Effect, Filter, number};
 use nigredo::film::Stage;
-use nigredo::geometry::{Bounds, pt};
+use nigredo::geometry::{Bounds, Placement, pt};
 use nigredo::live::{Pad, Scene};
 use nigredo::patch::PRESETS;
 use nigredo::project::{Cue, Hand, Paper, Project, Stand, Version};
@@ -25,7 +25,15 @@ fn mark(tool: Tool, patch: Option<Arc<Patch>>, y: f32) -> Mark {
         })
         .collect();
     let settings = Settings { tool, size: 17.3, chaos: 0.7, folds: 3, ..Settings::default() };
-    Mark { settings, patch, samples, centre: pt(150.5, 99.25), again: None }
+    Mark {
+        settings,
+        patch,
+        samples,
+        centre: pt(150.5, 99.25),
+        again: None,
+        place: None,
+        twin: None,
+    }
 }
 
 fn project() -> Project {
@@ -49,6 +57,9 @@ fn project() -> Project {
     d.clock = Clock { now: 0.0, length: 7.742 };
     let again = Again { at: 0.25, pace: 0.1, times: 4, fades: Some(0.2), pass: 3 };
     Arc::make_mut(&mut d.layers[0].marks[0].mark).again = Some(again);
+    let turned = Placement::new(pt(9.3, 4.1), 1.37, 0.6, (true, false)).shifted(-3.3, 8.8);
+    let moved = Arc::make_mut(&mut d.layers[1].marks[1].mark);
+    (moved.place, moved.twin) = (Some(turned), Some(5));
     d.number_layers();
     d.scenes = vec![Scene { name: "Intro".into(), pads: vec![Pad::Layer(2), Pad::Group(9)] }];
     d.dials[2].links = vec![Link { from: 0.8, ..Link::new(Some(Pad::Layer(2)), Target::Size) }];
@@ -92,6 +103,7 @@ fn a_file_brings_the_same_drawing_back() {
             // To the last bit: chance would make something else of any other.
             assert_eq!((&a.mark.samples, a.mark.centre), (&b.mark.samples, b.mark.centre));
             assert_eq!(a.mark.again, b.mark.again);
+            assert_eq!((a.mark.place, a.mark.twin), (b.mark.place, b.mark.twin));
             assert_eq!(a.mark.patch, b.mark.patch);
         }
     }

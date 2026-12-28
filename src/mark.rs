@@ -31,7 +31,32 @@ pub enum Tool {
     Bristle,
     /// A line shaken by sound.
     Mic,
+    /// A plain round brush.
+    Brush,
+    /// Straight from where the hand began to where it is.
+    Line,
+    /// From one corner to the other.
+    Rectangle,
+    /// The same, round, or with a few sides.
+    Ellipse,
+    /// Exactly what the trail goes round.
+    Fill,
 }
+
+impl Tool {
+    /// The tools that do what they are told, and nothing more: chance has no part.
+    pub fn is_plain(self) -> bool {
+        matches!(self, Self::Brush | Self::Line | Self::Rectangle | Self::Ellipse | Self::Fill)
+    }
+
+    /// Whether only the two ends of the trail count.
+    pub fn is_stretched(self) -> bool {
+        matches!(self, Self::Line | Self::Rectangle | Self::Ellipse)
+    }
+}
+
+/// With as many sides, an ellipse is round.
+pub const ROUND: u32 = 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ink {
@@ -100,6 +125,12 @@ pub struct Settings {
     pub fade: f32,
     /// How much sound decides the weight of the hand, `0.0..=1.0`.
     pub sound: f32,
+    /// How round the corners of a rectangle are, `0.0..=1.0`.
+    pub round: f32,
+    /// How many sides an ellipse has, or [`ROUND`].
+    pub sides: u32,
+    /// Whether the weight of the hand makes a plain brush wider.
+    pub pressed: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +151,9 @@ impl Default for Settings {
             glitch: 0.0,
             fade: 0.0,
             sound: 0.0,
+            round: 0.0,
+            sides: ROUND,
+            pressed: false,
         }
     }
 }
@@ -148,6 +182,10 @@ pub struct Mark {
     pub centre: Point,
     /// When it draws itself again as the film goes, or `None` for a mark that stays.
     pub again: Option<Again>,
+    /// Where it was moved to after it was drawn, with all that its patch makes of it.
+    pub place: Option<Placement>,
+    /// The mark that this one is a copy of: chance does the same to both.
+    pub twin: Option<usize>,
 }
 
 /// A gesture that comes back at its time in the loop. Times are shares of the loop,
@@ -258,13 +296,14 @@ impl Mark {
             let now = scene.clock.now / scene.clock.length.max(1e-3);
             let mut out = Vec::new();
             for (seconds, ink) in again.seen(now, self.lasts()) {
-                let mut part = Self { again: None, ..self.first(seconds) };
+                let mut part = Self { again: None, place: None, twin: None, ..self.first(seconds) };
                 part.settings.opacity *= ink;
                 out.extend(part.expand_turned(scene, index, turned));
             }
             return out;
         }
         let s = &self.settings;
+        let index = self.twin.unwrap_or(index);
         let env = Env {
             ink: s.ink,
             opacity: s.opacity,
@@ -274,11 +313,16 @@ impl Mark {
             mark: index as u64,
             turned,
         };
-        match &self.patch {
+        let shapes = match &self.patch {
             Some(patch) => patch::play(patch, &self.samples, env),
             // The toolbar is only a patch like another.
             None => patch::play(&Patch::from_settings(s), &self.samples, env),
-        }
+        };
+        let Some(place) = &self.place else {
+            return shapes;
+        };
+        let scale = place.scale();
+        shapes.iter().map(|s| s.placed(place, scale)).collect()
     }
 
     /// How long the hand took. A tap still takes a moment.

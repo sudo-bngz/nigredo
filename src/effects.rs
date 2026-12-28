@@ -797,7 +797,15 @@ fn example() -> Drawing {
         };
         let settings = Settings { ink: Ink::Colour(ink), ..Settings::default() };
         let samples = (0..60).map(at).collect();
-        d.draw(Mark { settings, patch, samples, centre: pt(240.0, 160.0), again: None });
+        d.draw(Mark {
+            settings,
+            patch,
+            samples,
+            centre: pt(240.0, 160.0),
+            again: None,
+            place: None,
+            twin: None,
+        });
     }
     d
 }

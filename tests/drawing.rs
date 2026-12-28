@@ -1,4 +1,4 @@
-use nigredo::geometry::{Station, pt, simplify, space_evenly};
+use nigredo::geometry::{Bounds, Placement, Station, pt, simplify, space_evenly};
 use nigredo::render::View;
 use nigredo::{Ink, Mark, Mirror, Sample, Settings, Shape, Tool, render};
 
@@ -29,7 +29,15 @@ fn loop_mark(tool: Tool, samples: usize) -> Mark {
         })
         .collect();
     let settings = Settings { tool, chaos: 0.6, ..Settings::default() };
-    Mark { settings, patch: None, samples, centre: pt(150.0, 150.0), again: None }
+    Mark {
+        settings,
+        patch: None,
+        samples,
+        centre: pt(150.0, 150.0),
+        again: None,
+        place: None,
+        twin: None,
+    }
 }
 
 fn shapes(mark: &Mark, seed: u64) -> Vec<Shape> {
@@ -237,4 +245,61 @@ fn drawing_in_bands_leaves_no_seam() {
     // Straight down the left side of the ring, across the bands at 128 and 192.
     let column: Vec<u8> = (190..=210).map(|y| pixmap.pixel(100, y).unwrap().red()).collect();
     assert!(column.iter().all(|&v| v == column[0] && v < 200), "{column:?}");
+}
+
+/// A mark of a plain tool, from one point to another.
+fn plain(tool: Tool, from: (f32, f32), to: (f32, f32)) -> Mark {
+    let mut mark = loop_mark(tool, 2);
+    mark.samples[0].at = pt(from.0, from.1);
+    mark.samples[1].at = pt(to.0, to.1);
+    mark.settings.size = 10.0;
+    mark
+}
+
+fn bounds(shapes: &[Shape]) -> Bounds {
+    let points = shapes.iter().flat_map(|s| s.contours.iter().flat_map(|c| c.points.clone()));
+    Bounds::of(points).unwrap()
+}
+
+#[test]
+fn plain_tools_leave_nothing_to_chance() {
+    for tool in [Tool::Brush, Tool::Line, Tool::Rectangle, Tool::Ellipse, Tool::Fill] {
+        let mark = loop_mark(tool, 80);
+        assert!(!shapes(&mark, 1).is_empty(), "{tool:?}");
+        assert_eq!(shapes(&mark, 1), shapes(&mark, 2), "{tool:?}");
+        // A tap must not fail, whether or not it leaves something.
+        shapes(&loop_mark(tool, 1), 1);
+        shapes(&loop_mark(tool, 0), 1);
+    }
+}
+
+#[test]
+fn plain_tools_go_where_they_are_told() {
+    let near = |shapes: Vec<Shape>, [x0, y0, x1, y1]: [f32; 4]| {
+        let b = bounds(&shapes);
+        let off = [b.x0 - x0, b.y0 - y0, b.x1 - x1, b.y1 - y1];
+        assert!(off.iter().all(|v| v.abs() < 0.3), "{b:?}");
+    };
+    // Whichever way the hand goes.
+    let (a, b) = ((90.0, 80.0), (30.0, 20.0));
+    near(shapes(&plain(Tool::Rectangle, a, b), 1), [30.0, 20.0, 90.0, 80.0]);
+    near(shapes(&plain(Tool::Ellipse, a, b), 1), [30.0, 20.0, 90.0, 80.0]);
+    near(shapes(&plain(Tool::Line, (30.0, 50.0), (90.0, 50.0)), 1), [25.0, 45.0, 95.0, 55.0]);
+    let mut triangle = plain(Tool::Ellipse, a, b);
+    triangle.settings.sides = 3;
+    assert_eq!(shapes(&triangle, 1)[0].contours[0].points.len(), 3);
+}
+
+#[test]
+fn a_mark_that_was_moved_is_the_same_elsewhere() {
+    let mark = loop_mark(Tool::Blot, 60);
+    let place = Placement::new(pt(0.0, 0.0), 2.0, 0.0, (false, false)).shifted(5.0, 7.0);
+    let there = shapes(&Mark { place: Some(place), ..mark.clone() }, 1);
+    for (a, b) in shapes(&mark, 1).iter().zip(&there) {
+        let (p, q) = (a.contours[0].points[0], b.contours[0].points[0]);
+        assert!(pt(p.x * 2.0 + 5.0, p.y * 2.0 + 7.0).distance(q) < 1e-2);
+    }
+    // A copy keeps the chance of the first one, whatever its own number.
+    let copy = Mark { twin: Some(4), ..mark.clone() };
+    assert_eq!(copy.expand(1, 9), mark.expand(1, 4));
 }
