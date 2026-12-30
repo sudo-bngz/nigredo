@@ -531,7 +531,7 @@ fn dim(frame: &mut Pixmap, light: f32) {
         let by = (light.max(0.0) * 256.0) as u32;
         for pixel in frame.data_mut().as_chunks_mut::<4>().0 {
             for v in &mut pixel[..3] {
-                *v = (u32::from(*v) * by >> 8) as u8;
+                *v = ((u32::from(*v) * by) >> 8) as u8;
             }
         }
     }
