@@ -2,8 +2,9 @@
 //! `cargo run --release --example guide -- target/guide`
 //!
 //! The pages are in `guide/pages`. In them, `{{art:name|caption}}` is a picture
-//! made here, `{{shot:name|caption}}` a screenshot from `docs`, and the lists of
-//! tools, modules and presets are written from what the program knows of itself.
+//! made here, `{{shot:name|caption}}` a screenshot from `docs`, `{{film:name|caption}}`
+//! a recording from `docs/live`, and the lists of tools, modules and presets are
+//! written from what the program knows of itself.
 
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
@@ -14,8 +15,9 @@ use std::sync::{Arc, Mutex};
 
 use nigredo::effect::{self, LOOKS, number as number_of};
 use nigredo::export::{Area, Format, Motion, Options};
-use nigredo::geometry::{Point, pt};
+use nigredo::geometry::{Bounds, Point, pt};
 use nigredo::patch::{Family, Group, Kind, PRESETS, Preset};
+use nigredo::project::{Hand, Paper, Project};
 use nigredo::track::{Excerpt, Track};
 use nigredo::{
     Clip, Clock, Colour, Drawing, Effect, Filter, Ink, Lane, Layer, Mark, Mirror, Patch, Sample,
@@ -24,7 +26,7 @@ use nigredo::{
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-const PAGES: [(&str, &str); 12] = [
+const PAGES: [(&str, &str); 13] = [
     ("index", "Start"),
     ("examples", "Examples"),
     ("draw", "Draw"),
@@ -33,6 +35,7 @@ const PAGES: [(&str, &str); 12] = [
     ("patch", "Patch"),
     ("motion", "Motion"),
     ("arrange", "Arrange"),
+    ("first-set", "Play live"),
     ("live", "Live"),
     ("music", "Music"),
     ("export", "Export"),
@@ -547,6 +550,12 @@ impl Guide {
                  alt=\"{}\" loading=\"lazy\"><figcaption>{caption}</figcaption></figure>",
                 escape(caption)
             )),
+            "film" => Ok(format!(
+                "<figure class=\"wide\"><video src=\"live/{name}.mp4\" width=\"1200\" height=\"880\" \
+                 aria-label=\"{}\" muted loop playsinline controls preload=\"metadata\"></video>\
+                 <figcaption>{caption}</figcaption></figure>",
+                escape(caption)
+            )),
             "tools" => {
                 let mut html = String::from("<div class=\"grid\">");
                 for (tool, key) in TOOLS {
@@ -665,9 +674,57 @@ impl Guide {
     }
 }
 
+/// The drawing that the first steps of the live view are made with.
+fn first_set() -> Project {
+    const SHEET: (f32, f32) = (960.0, 540.0);
+    let c = pt(480.0, 270.0);
+    let made = |name: &str, ink, samples| patched((preset(name).make)(), ink, samples, c);
+    let across = gesture(2.0, |t| pt(90.0 + t * 780.0, 270.0 + (t * 9.0).sin() * 130.0));
+    let sun = [pt(600.0, 60.0), pt(840.0, 300.0)];
+    let sun = sun.into_iter().enumerate().map(|(i, at)| Sample {
+        at,
+        time: i as f32 * 0.4,
+        pressure: None,
+        sound: 0.0,
+    });
+    let red =
+        Settings { tool: Tool::Ellipse, ink: Ink::Colour([222, 72, 50]), ..Settings::default() };
+    let pen = Settings {
+        tool: Tool::Ink,
+        ink: Ink::Colour([28, 58, 150]),
+        size: 16.0,
+        ..Settings::default()
+    };
+    let mut d = Drawing::with_seed(5);
+    d.paper = [246, 241, 230];
+    d.clock = Clock { now: 0.0, length: 8.0 };
+    d.layers.clear();
+    // The first pad is the layer on top.
+    for (name, mark) in [
+        ("My hand", None),
+        ("Sun", Some(by_hand(red, sun.collect(), c))),
+        ("Snake", Some(made("Snake", [28, 58, 96], across))),
+        ("Flower", Some(made("Carousel", [232, 164, 36], bow(c, 150.0)))),
+    ] {
+        d.layers.push(Layer::new(name));
+        d.active = d.layers.len() - 1;
+        mark.into_iter().for_each(|m| d.draw(m));
+    }
+    d.active = 0;
+    d.number_layers();
+    Project {
+        drawing: d,
+        place: Bounds { x0: 0.0, y0: 0.0, x1: SHEET.0, y1: SHEET.1 },
+        sheet: Some(Paper { name: "Screen".into(), width: 1920, height: 1080, density: 72 }),
+        cue: None,
+        hand: Hand { settings: pen, colour: [28, 58, 150], ..Hand::default() },
+        versions: Vec::new(),
+    }
+}
+
 fn main() -> Result<(), Failure> {
     let out = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "target/guide".into()));
-    for folder in ["art", "shots"] {
+    for folder in ["art", "shots", "live"] {
         fs::create_dir_all(out.join(folder))?;
     }
     let mut guide = Guide { groove: Arc::new(Track::groove()), arts: BTreeMap::new() };
@@ -677,7 +734,12 @@ fn main() -> Result<(), Failure> {
     for file in ["style.css", "guide.js", "icon.svg", "ubuntu-font-licence.txt"] {
         fs::copy(format!("guide/{file}"), out.join(file))?;
     }
+    fs::write(out.join("first-set.nigredo"), first_set().to_text(None))?;
     fs::write(out.join("ubuntu-light.ttf"), epaint_default_fonts::UBUNTU_LIGHT)?;
+    for entry in fs::read_dir("docs/live")? {
+        let entry = entry?;
+        fs::copy(entry.path(), out.join("live").join(entry.file_name()))?;
+    }
     for entry in fs::read_dir("docs")? {
         let path = entry?.path();
         if let (Some(name), Some("png")) =

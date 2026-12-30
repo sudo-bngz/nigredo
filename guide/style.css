@@ -128,7 +128,7 @@ figure { margin: 0 0 1.5rem; }
 figure img, figure video { display: block; width: 100%; height: auto; }
 figcaption { margin-top: 0.6rem; color: var(--soft); font-size: 1rem; line-height: 1.45; }
 figure.wide { margin: 2rem 0; }
-figure.wide img { border: 1px solid var(--edge); }
+figure.wide img, figure.wide video { border: 1px solid var(--edge); }
 
 .film { position: relative; }
 .film button {
