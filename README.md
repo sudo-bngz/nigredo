@@ -124,6 +124,9 @@ click or its letter starts and stops on the beat, with a transition. A **scene**
 set of pads under one digit. The space bar taps the tempo, `b` goes to black, and
 **Output** opens the window for the projector. You can draw meanwhile.
 
+[Play live, step by step](https://sudo-bngz.github.io/nigredo/first-set.html) teaches it
+in eight short films.
+
 The tempo can also come from another machine that sends a **MIDI clock**: choose it under
 **Clock**, which is there when one is heard. Its song and the bars here start together.
 
