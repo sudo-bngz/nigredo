@@ -48,6 +48,7 @@ pub enum Touch {
     Black,
     Loop,
     UndoTurn,
+    Record,
 }
 
 impl Touch {

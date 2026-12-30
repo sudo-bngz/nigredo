@@ -86,6 +86,8 @@ pub struct Layer {
     pub clips: Option<Vec<Clip>>,
     /// What moves in it as the film goes.
     pub lanes: Vec<Lane>,
+    /// The same in the time of its own rounds, for the clips that have some.
+    pub inner: Vec<Lane>,
     /// What is done to it once it is drawn, in this order.
     pub effects: Vec<Effect>,
     /// The number of its group.
@@ -144,6 +146,7 @@ impl Layer {
             marks: Vec::new(),
             clips: None,
             lanes: Vec::new(),
+            inner: Vec::new(),
             id: 0,
             effects: Vec::new(),
             group: None,

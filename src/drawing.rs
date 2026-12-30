@@ -6,6 +6,7 @@ use crate::geometry::{Bounds, Point, pt};
 use crate::layer::{Group, Layer, Placed, acts};
 use crate::mark::{Colour, Mark, Shape};
 use crate::render::{self, View};
+use crate::timeline::{Lane, Round, Target};
 use crate::track::Excerpt;
 
 /// The moment of the film. A still drawing stays at 0.
@@ -69,6 +70,9 @@ pub struct Drawing {
     pub dials: [crate::dial::Dial; crate::dial::DIALS],
     /// What is done to the whole sheet, its paper included.
     pub effects: Vec<Effect>,
+    /// What moves in the whole sheet as the film goes: its effects, and its light,
+    /// which is its opacity.
+    pub lanes: Vec<Lane>,
     /// The layer being drawn on.
     pub active: usize,
     pub clock: Clock,
@@ -95,6 +99,7 @@ impl Drawing {
             scenes: Vec::new(),
             dials: Default::default(),
             effects: Vec::new(),
+            lanes: Vec::new(),
             active: 0,
             clock: Clock::default(),
             excerpt: None,
@@ -104,6 +109,33 @@ impl Drawing {
 
     pub fn scene(&self, clock: Clock) -> Scene<'_> {
         Scene { seed: self.seed, clock, excerpt: self.excerpt.as_ref(), plays: self.plays }
+    }
+
+    /// Whether something of it depends on the moment of the film, besides marks.
+    pub fn is_timed(&self) -> bool {
+        !self.lanes.is_empty() || self.visible().any(Layer::is_timed)
+    }
+
+    /// Puts everything at the same bars when the tempo changes.
+    pub fn stretch(&mut self, by: f32) {
+        self.layers.iter_mut().for_each(|l| l.stretch(by));
+        self.lanes.iter_mut().flat_map(|l| &mut l.points).for_each(|p| p.0 *= by);
+    }
+
+    /// How bright the whole sheet is at a moment of the film.
+    pub fn light_at(&self, now: f32) -> f32 {
+        let lane = self.lanes.iter().find(|l| l.target == Target::Opacity);
+        lane.map_or(1.0, |l| l.at(now))
+    }
+
+    /// The end of the last clip.
+    pub fn ends(&self) -> f32 {
+        self.layers.iter().flat_map(|l| l.clips.iter().flatten()).map(|c| c.to).fold(0.0, f32::max)
+    }
+
+    /// The loop of the stage, when the film is a set that was played there.
+    pub fn round(&self) -> Option<Round> {
+        self.layers.iter().flat_map(|l| l.clips.iter().flatten()).find_map(|c| c.round)
     }
 
     /// Adds a mark to the layer being drawn on.
@@ -240,6 +272,7 @@ impl Drawing {
             look(a) == look(b)
                 && a.clips == b.clips
                 && a.lanes == b.lanes
+                && a.inner == b.inner
                 && a.effects == b.effects
                 && a.marks.len() == b.marks.len()
                 && a.marks
@@ -254,6 +287,7 @@ impl Drawing {
         let music = |d: &Self| d.excerpt.as_ref().map(|e| (Arc::as_ptr(&e.track), e.from, e.every));
         (self.seed, self.paper, self.active, self.plays) == (o.seed, o.paper, o.active, o.plays)
             && self.effects == o.effects
+            && self.lanes == o.lanes
             && self.groups.len() == o.groups.len()
             && self.groups.iter().zip(&o.groups).all(group)
             && music(self) == music(o)
@@ -264,7 +298,8 @@ impl Drawing {
     /// The shapes of a mark as they are at this moment, in its layer.
     pub fn expand(&self, layer: &Layer, placed: &Placed) -> Vec<Shape> {
         let turned = if self.plays { layer.turned(self.clock.now) } else { Vec::new() };
-        placed.mark.expand_turned(self.scene(self.clock), placed.id, &turned)
+        let clock = if self.plays { layer.clock(self.clock) } else { self.clock };
+        placed.mark.expand_turned(self.scene(clock), placed.id, &turned)
     }
 
     /// Whether a mark has ink around this point. Paper ink counts too.

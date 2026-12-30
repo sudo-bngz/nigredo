@@ -10,7 +10,7 @@ use crate::geometry::{Placement, Point, pt};
 use crate::layer::{Blend, Group, Layer, Placed, acts, lay};
 use crate::mark::{Ink, Mark, Shape};
 use crate::render::{self, View};
-use crate::timeline::{Pose, Target, Turned};
+use crate::timeline::{Pose, Target, Turned, turned_effects};
 
 /// A drawing ready to be filmed. What never moves is drawn once.
 pub struct Stage {
@@ -154,10 +154,11 @@ impl Stage {
                     (to.clips, to.lanes) = (from.clips.clone(), from.lanes.clone());
                 }
                 bare.effects.clone_from(&a.effects);
+                bare.lanes.clone_from(&a.lanes);
                 bare.is_same(a)
             };
         if same {
-            if a.effects != b.effects {
+            if a.effects != b.effects || a.lanes != b.lanes {
                 self.only = OnceLock::new();
             }
             self.drawing = drawing.clone();
@@ -168,7 +169,7 @@ impl Stage {
     /// The drawing as it is at its own moment.
     pub fn still(drawing: &Drawing, view: &View, width: u32, height: u32) -> Option<Pixmap> {
         let clock = drawing.clock;
-        let fixed = !(drawing.plays && drawing.visible().any(Layer::is_timed));
+        let fixed = !(drawing.plays && drawing.is_timed());
         let drawing = Arc::new(drawing.clone());
         let mut plates = Plates::default();
         let plates = fixed.then_some(&mut plates);
@@ -332,7 +333,8 @@ impl Stage {
     fn rests(&self) -> bool {
         let lives = |list: &[Effect]| list.iter().any(Effect::lives);
         let quiet = |i: &Item| i.baked.is_some() || i.parts.iter().all(|p| p.rests);
-        self.fixed || !lives(&self.drawing.effects) && self.items.iter().all(quiet)
+        let sheet = lives(&self.drawing.effects) || !self.drawing.lanes.is_empty();
+        self.fixed || !sheet && self.items.iter().all(quiet)
     }
 
     /// The frame at this moment. `wet` is a mark still being made.
@@ -346,8 +348,6 @@ impl Stage {
     fn shoot(&self, clock: Clock, wet: Option<&Mark>) -> Pixmap {
         let mut frame = self.ground.clone();
         let clock = if self.fixed { self.drawing.clock } else { clock };
-        let mut scene = self.drawing.scene(clock);
-        scene.plays |= !self.fixed;
         let (width, height) = (frame.width() as usize, frame.height() as usize);
         let sheet = (width as f32 / self.view.scale, height as f32 / self.view.scale);
         let middle = pt(self.view.origin.x + sheet.0 / 2.0, self.view.origin.y + sheet.1 / 2.0);
@@ -377,8 +377,10 @@ impl Stage {
             }
         }
         let made = render::share(jobs.into_iter(), render::cores(), |(cast, p)| {
+            let mut scene = self.drawing.scene(cast.clock);
+            scene.plays |= !self.fixed;
             let mut shapes = p.mark.expand_turned(scene, p.id, &cast.turned);
-            if let Some((place, size)) = &cast.place {
+            for (place, size) in &cast.places {
                 shapes.iter_mut().for_each(|s| *s = s.placed(place, *size));
             }
             shapes
@@ -387,7 +389,7 @@ impl Stage {
         for (item, casts) in self.items.iter().zip(&casts) {
             let Some(g) = item.group.map(|g| &self.drawing.groups[g]) else {
                 for (part, cast) in item.parts.iter().zip(casts) {
-                    self.put(&mut frame, part, cast, &mut made, clock, wet);
+                    self.put(&mut frame, part, cast, &mut made, wet);
                 }
                 continue;
             };
@@ -400,12 +402,19 @@ impl Stage {
                 continue;
             };
             for (part, cast) in item.parts.iter().zip(casts) {
-                self.put(&mut all, part, cast, &mut made, clock, wet);
+                self.put(&mut all, part, cast, &mut made, wet);
             }
             apply(&mut all, &g.effects, &self.lens(clock, false));
             lay(&mut frame, &all, g.opacity, g.blend, rows);
         }
-        apply(&mut frame, &self.drawing.effects, &self.lens(clock, self.view.paper.is_some()));
+        let d = &self.drawing;
+        let lined = !self.fixed && !d.lanes.is_empty();
+        let effects = lined.then(|| turned_effects(&d.effects, &d.lanes, clock.now));
+        let effects = effects.as_ref().unwrap_or(&d.effects);
+        apply(&mut frame, effects, &self.lens(clock, self.view.paper.is_some()));
+        if lined {
+            dim(&mut frame, d.light_at(clock.now));
+        }
         frame
     }
 
@@ -414,17 +423,27 @@ impl Stage {
         if self.fixed {
             let pose = Some(Pose::resting(layer.opacity));
             let effects = layer.effects.clone();
-            return Cast { pose, place: None, anew: None, turned: Vec::new(), effects };
+            return Cast {
+                clock,
+                pose,
+                places: Vec::new(),
+                anew: None,
+                turned: Vec::new(),
+                effects,
+            };
         }
         let pose = layer.pose(clock.now);
-        let place = pose.and_then(|p| Some((p.placement(middle, sheet)?, p.size)));
+        // First as its own rounds have it, then as the film does.
+        let both = [layer.inner_pose(clock.now), pose].into_iter().flatten();
+        let places = both.filter_map(|p| Some((p.placement(middle, sheet)?, p.size)));
+        let places: Vec<_> = places.filter(|_| pose.is_some()).collect();
         let half = pose.filter(|p| p.drawn < 1.0);
-        let anew = (place.is_some() || half.is_some()).then(|| match half {
+        let anew = (!places.is_empty() || half.is_some()).then(|| match half {
             Some(pose) => first_gestures(&layer.marks, pose.drawn),
             None => layer.marks.clone(),
         });
         let (turned, effects) = (layer.turned(clock.now), layer.effects_at(clock.now));
-        Cast { pose, place, anew, turned, effects }
+        Cast { clock: layer.clock(clock), pose, places, anew, turned, effects }
     }
 
     /// Lays a layer over what is there already.
@@ -434,13 +453,12 @@ impl Stage {
         part: &Part,
         cast: &Cast,
         made: &mut std::slice::Iter<'_, Vec<Shape>>,
-        clock: Clock,
         wet: Option<&Mark>,
     ) {
         let layer = &self.drawing.layers[part.layer];
         let (width, height) = (frame.width() as usize, frame.height() as usize);
         let wet = wet.filter(|_| part.layer == self.drawing.active);
-        let wet = wet.map(|w| w.expand_at(self.drawing.scene(clock), self.drawing.next_id()));
+        let wet = wet.map(|w| w.expand_at(self.drawing.scene(cast.clock), self.drawing.next_id()));
         let there = cast.pose.is_some();
         if !there && wet.is_none() {
             return;
@@ -493,7 +511,7 @@ impl Stage {
                 let fresh = if ready { None } else { new() };
                 let mut plate = fresh.unwrap_or_else(|| (**plate).clone());
                 on(&mut plate, &clear(&self.view));
-                apply(&mut plate, &cast.effects, &self.lens(clock, false));
+                apply(&mut plate, &cast.effects, &self.lens(cast.clock, false));
                 plate
             }
         };
@@ -504,6 +522,18 @@ impl Stage {
             });
         }
         lay(frame, &plate, opacity, layer.blend, rows);
+    }
+}
+
+/// Takes light away from a whole picture.
+fn dim(frame: &mut Pixmap, light: f32) {
+    if light < 1.0 {
+        let by = (light.max(0.0) * 256.0) as u32;
+        for pixel in frame.data_mut().as_chunks_mut::<4>().0 {
+            for v in &mut pixel[..3] {
+                *v = ((u32::from(*v) * by) >> 8) as u8;
+            }
+        }
     }
 }
 
@@ -520,10 +550,12 @@ fn lens(drawing: &Drawing, view: &View, clock: Clock, whole: bool) -> Lens {
 
 /// What a layer does in a frame.
 struct Cast {
+    /// Its own time.
+    clock: Clock,
     /// `None` when it is not in the film at this moment.
     pose: Option<Pose>,
-    /// Where its shapes go, and their scale.
-    place: Option<(Placement, f32)>,
+    /// Where its shapes go, one move after the other, and their scale.
+    places: Vec<(Placement, f32)>,
     /// All its marks, when nothing that is already drawn can serve.
     anew: Option<Vec<Placed>>,
     turned: Vec<Turned>,

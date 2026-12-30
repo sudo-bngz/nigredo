@@ -436,7 +436,10 @@ impl App {
         self.playing = project.hand.playing;
         self.cue = project.cue;
         if self.cue.is_none() {
-            self.music.tempo = 120.0;
+            self.music.tempo = self.drawing.round().map_or(120.0, |r| r.tempo());
+        }
+        if let Some(live) = &mut self.live {
+            live.recorder = None;
         }
         match &self.cue {
             Some(Cue { track: Some(track), .. }) => self.music.open(ctx, track.clone()),
@@ -773,11 +776,11 @@ impl App {
 
     /// Whether some layer has a time of its own.
     fn is_arranged(&self) -> bool {
-        self.drawing.layers.iter().any(Layer::is_timed)
+        !self.drawing.lanes.is_empty() || self.drawing.layers.iter().any(Layer::is_timed)
     }
 
     fn stretch(&mut self, by: f32) {
-        self.drawing.layers.iter_mut().for_each(|l| l.stretch(by));
+        self.drawing.stretch(by);
         self.changed();
     }
 
@@ -1421,8 +1424,18 @@ impl App {
 
     /// Takes the drawing as it was.
     pub fn put(&mut self, then: &Moment) {
+        let set = self.drawing.round();
         let which = then.put(&mut self.drawing);
         self.files.back_to(which);
+        // The film of a set is as long as the set, and what was there before is not.
+        match (set, self.drawing.round()) {
+            (Some(round), None) => self.set_end(round.length),
+            (None, Some(_)) => {
+                let bar = self.music.bar();
+                self.set_end((self.drawing.ends() / bar - 0.01).ceil() * bar);
+            }
+            _ => {}
+        }
         self.redraw_layers();
     }
 
