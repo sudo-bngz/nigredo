@@ -62,7 +62,12 @@ impl Drawing {
     /// Nothing but a pad, with all its ink: how it lies on the others is not its
     /// own affair.
     pub fn only(&self, pad: Pad) -> Self {
-        let bare = |l: &Layer| Layer { clips: None, ..l.clone() };
+        let bare = |l: &Layer| Layer {
+            clips: None,
+            lanes: l.loop_lanes().to_vec(),
+            inner: Vec::new(),
+            ..l.clone()
+        };
         let layers: Vec<Layer> = self
             .layers_of(pad)
             .into_iter()
@@ -87,6 +92,7 @@ impl Drawing {
             groups: groups.collect(),
             layers: if layers.is_empty() { vec![Layer::new("")] } else { layers },
             effects: Vec::new(),
+            lanes: Vec::new(),
             scenes: Vec::new(),
             active: 0,
             plays: true,
@@ -105,6 +111,14 @@ pub enum Light {
     /// It stops on the next one.
     Ends,
     Leaves,
+}
+
+/// A pad that plays, with its beats. The lengths of its transitions are in beats.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Begun {
+    pub from: f64,
+    pub enter: Transition,
+    pub to: Option<(f64, Transition)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -247,6 +261,18 @@ impl Show {
     /// Forgets the pads that are gone.
     pub fn keep(&mut self, pads: &[Pad]) {
         self.runs.retain(|p, _| pads.contains(p));
+    }
+
+    /// The pads that have begun: the beat they began on and how, then the same of
+    /// their end if they were asked to leave.
+    pub fn begun(&self) -> impl Iterator<Item = (Pad, Begun)> {
+        let runs = self.runs.iter().filter(|(_, r)| r.runs);
+        runs.map(|(pad, r)| (*pad, Begun { from: r.from, enter: r.enter, to: r.to }))
+    }
+
+    /// The beat of the next one to begin, if none has yet.
+    pub fn first(&self) -> Option<f64> {
+        self.runs.values().map(|r| r.from).min_by(f64::total_cmp)
     }
 
     /// How a pad is now, and how many beats it has played. `None` when it is off.

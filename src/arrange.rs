@@ -16,7 +16,7 @@ use nigredo::chance::hash;
 use nigredo::patch::Kind;
 use nigredo::timeline::SHORTEST;
 use nigredo::track::Track;
-use nigredo::{Clip, Filter, Lane, Target, Transition, Way};
+use nigredo::{Clip, Drawing, Filter, Lane, Target, Transition, Way};
 
 use crate::app::App;
 use crate::icons::{self, Icon};
@@ -45,7 +45,7 @@ pub struct Arrange {
     /// Points for a second, or nothing until the film was fitted in the window.
     zoom: Option<f32>,
     /// The film has grown out of sight.
-    fit: bool,
+    pub fit: bool,
     /// The second at the left edge.
     left: f32,
     /// Shows the lines rather than the pictures.
@@ -190,7 +190,7 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
     if app.arrange.clip.as_ref().is_some_and(gone) {
         app.arrange.clip = None;
     }
-    if app.arrange.hold.as_ref().is_some_and(|h| h.layer >= layers) {
+    if app.arrange.hold.as_ref().is_some_and(|h| h.layer >= layers && h.layer != SHEET) {
         app.arrange.hold = None;
     }
 
@@ -211,6 +211,10 @@ pub fn show(app: &mut App, ui: &mut Ui, table: Rect) {
         // The layer on top comes first, as in the panel.
         for i in (0..layers).rev() {
             track(app, ui, i, &scale);
+        }
+        let d = &app.drawing;
+        if app.arrange.lines && !(d.lanes.is_empty() && d.effects.is_empty()) {
+            sheet(app, ui, &scale);
         }
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
         let add = Rect::from_min_size(r.min + vec2(10.0, 6.0), vec2(88.0, 20.0));
@@ -838,8 +842,7 @@ fn drag(app: &mut App, ui: &Ui, i: usize, scale: &Scale) {
     let by = at - hold.at;
     match hold.what {
         Grip::Clip => {
-            clip.from = snap(old.from + by);
-            clip.to = clip.from + old.length();
+            clip = old.moved_to(snap(old.from + by));
         }
         Grip::Start => clip.from = snap(old.from + by).min(old.to - SHORTEST),
         Grip::End => clip.to = snap(old.to + by).max(old.from + SHORTEST),
@@ -883,6 +886,97 @@ fn drag(app: &mut App, ui: &Ui, i: usize, scale: &Scale) {
     app.retimed();
 }
 
+/// Stands for the whole sheet, where the place of a layer is asked.
+const SHEET: usize = usize::MAX;
+
+fn lane(d: &Drawing, i: usize, target: Target) -> Option<&Lane> {
+    let all = d.layers.get(i).map_or(&d.lanes, |l| &l.lanes);
+    all.iter().find(|l| l.target == target)
+}
+
+fn lanes(d: &mut Drawing, i: usize) -> &mut Vec<Lane> {
+    match d.layers.get_mut(i) {
+        Some(layer) => &mut layer.lanes,
+        None => &mut d.lanes,
+    }
+}
+
+fn name(app: &App, i: usize) -> String {
+    app.drawing.layers.get(i).map_or("Whole sheet".into(), |l| l.name.clone())
+}
+
+fn title(i: usize, target: Target) -> &'static str {
+    if (i, target) == (SHEET, Target::Opacity) { "Light" } else { target.knob().name }
+}
+
+/// Where a knob is when no line moves it.
+fn rest(d: &Drawing, i: usize, target: Target) -> f32 {
+    match (d.layers.get(i), target) {
+        (Some(layer), _) => layer.rest(target),
+        (None, Target::Effect { id, knob, .. }) => {
+            let e = d.effects.iter().find(|e| e.id == id);
+            e.and_then(|e| e.knobs.get(usize::from(knob)).copied()).unwrap_or(0.0)
+        }
+        _ => 1.0,
+    }
+}
+
+/// The light and the effects of the whole sheet, under the layers.
+fn sheet(app: &mut App, ui: &mut Ui, scale: &Scale) {
+    let size = vec2(ui.available_width(), OPEN - 8.0);
+    let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (side, time) = row.with_max_y(row.bottom() - 1.0).split_left_right_at_x(row.left() + SIDE);
+    let p = ui.painter().with_clip_rect(time.intersect(ui.clip_rect()));
+    p.rect_filled(time, 0.0, skin().lane);
+    grid(&p, time, scale);
+    line(app, ui, SHEET, time, scale);
+
+    let p = ui.painter().with_clip_rect(side.intersect(ui.clip_rect()));
+    p.rect_filled(side, 0.0, skin().head);
+    let middle = side.top() + FOLDED / 2.0;
+    let icon = Rect::from_center_size(pos2(side.left() + 29.0, middle), vec2(14.0, 14.0));
+    icons::sheet(&p, icon, skin().words);
+    let at = pos2(side.left() + 41.0, middle);
+    p.text(at, Align2::LEFT_CENTER, "Whole sheet", font(12.5), skin().words);
+    let target = chosen(app, SHEET);
+    let lined = lane(&app.drawing, SHEET, target).is_some();
+    let menu = Rect::from_min_size(side.min + vec2(12.0, FOLDED + 8.0), vec2(SIDE - 24.0, 21.0));
+    let clear = menu.with_min_x(menu.right() - 21.0);
+    let menu = if lined { menu.with_max_x(clear.left() - 3.0) } else { menu };
+    let whole = |t: Target| match t {
+        Target::Effect { filter, .. } => format!("{}: {}", filter.spec().name, t.knob().name),
+        _ => title(SHEET, t).to_owned(),
+    };
+    let hit = field(ui, menu, None, &whole(target), lined, Id::unique("sheet knob"));
+    let mut all = vec![Target::Opacity];
+    all.extend(app.drawing.effects.iter().flat_map(|e| effect_knobs(e.id, e.filter)));
+    let mut wish = None;
+    Popup::menu(&hit).frame(menu_frame()).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for t in all {
+                let has = if lane(&app.drawing, SHEET, t).is_some() { "\u{2022}" } else { "" };
+                if item(ui, icons::curved, &whole(t), has, Some(t == target)).clicked() {
+                    wish = Some(t);
+                }
+            }
+        });
+    });
+    if let Some(t) = wish {
+        app.arrange.shown.insert(SHEET, t);
+    }
+    if lined {
+        let hit = ui.interact(clear, Id::unique("sheet clear"), Sense::click());
+        p.rect_filled(clear, 4.0, if hit.hovered() { PRESSED } else { skin().key });
+        icons::clear(&p, clear.shrink(6.0), skin().words);
+        if hit.on_hover_text("Remove this line").clicked() {
+            app.remember_on(icons::curved, "Remove line", "Whole sheet");
+            app.drawing.lanes.retain(|l| l.target != target);
+            app.retimed();
+        }
+    }
+}
+
 /// The line that the chosen knob of a layer follows.
 fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     let target = chosen(app, i);
@@ -891,7 +985,7 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     let y = |v: f32| inner.bottom() - inner.height() * v;
     let value = |y: f32| ((inner.bottom() - y) / inner.height()).clamp(0.0, 1.0);
     let hit = ui.interact(body, Id::unique("line").with(i), Sense::click_and_drag());
-    let points = app.drawing.layers[i].lane(target).map(|l| l.points.clone()).unwrap_or_default();
+    let points = lane(&app.drawing, i, target).map(|l| l.points.clone()).unwrap_or_default();
     let dots: Vec<Pos2> = points.iter().map(|p| pos2(scale.x(p.0), y(p.1))).collect();
     let near = |at: Pos2| {
         let close = dots.iter().enumerate().map(|(k, d)| (k, d.distance(at)));
@@ -906,9 +1000,8 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     if let Some(at) = origin.filter(|_| removes)
         && let Some(k) = near(at)
     {
-        let on = app.drawing.layers[i].name.clone();
-        app.remember_on(icons::curved, "Remove point", &on);
-        let lanes = &mut app.drawing.layers[i].lanes;
+        app.remember_on(icons::curved, "Remove point", &name(app, i));
+        let lanes = lanes(&mut app.drawing, i);
         if let Some(l) = lanes.iter_mut().find(|l| l.target == target) {
             l.points.remove(k);
         }
@@ -918,14 +1011,16 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
         return;
     }
     if let Some(at) = origin.filter(|_| pressed && !ui.input(|i| i.modifiers.alt)) {
-        app.choose_layer(i);
+        if i != SHEET {
+            app.choose_layer(i);
+        }
         let known = near(at);
         // Taking a point changes nothing yet.
         if known.is_none() {
-            app.remember(icons::curved, "Add point");
+            app.remember_on(icons::curved, "Add point", &name(app, i));
         }
         let k = known.unwrap_or_else(|| {
-            let lanes = &mut app.drawing.layers[i].lanes;
+            let lanes = lanes(&mut app.drawing, i);
             let known = lanes.iter().position(|l| l.target == target).unwrap_or_else(|| {
                 lanes.push(Lane { target, points: Vec::new() });
                 lanes.len() - 1
@@ -953,10 +1048,10 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
         // A click that trembles moves nothing.
         let dragging = ui.input(|i| i.pointer.is_decidedly_dragging());
         if dragging && !hold.moved {
-            app.remember(icons::curved, "Move point");
+            app.remember_on(icons::curved, "Move point", &name(app, i));
         }
         if (dragging || hold.moved)
-            && let Some(l) = app.drawing.layers[i].lanes.iter_mut().find(|l| l.target == of)
+            && let Some(l) = lanes(&mut app.drawing, i).iter_mut().find(|l| l.target == of)
             && k < l.points.len()
         {
             l.shift(k, shift(scale.second(at.x)), value(at.y));
@@ -966,10 +1061,9 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     }
 
     let p = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
-    let layer = &app.drawing.layers[i];
     let (from, to) = (body.left(), body.right());
-    let Some(lane) = layer.lane(target) else {
-        let at = y(layer.rest(target));
+    let Some(lane) = lane(&app.drawing, i, target) else {
+        let at = y(rest(&app.drawing, i, target));
         // Nothing is plugged yet: a trace of where the knob rests.
         let mut x = from + 4.0;
         while x < to {
@@ -977,7 +1071,7 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
             x += 9.0;
         }
         if let Some(at) = hover {
-            read(&p, at, knob.name, knob.value(value(at.y)));
+            read(&p, at, title(i, target), knob.value(value(at.y)));
         }
         return;
     };
@@ -991,19 +1085,25 @@ fn line(app: &mut App, ui: &mut Ui, i: usize, body: Rect, scale: &Scale) {
     p.add(Shape::line(shadow, Stroke::new(3.6, Color32::from_black_alpha(80))));
     p.add(Shape::line(path, Stroke::new(2.4, CABLE)));
     let over = held.or_else(|| hover.and_then(near));
+    // Those of a hand that was written down can be too near each other.
+    let mut free = f32::NEG_INFINITY;
     for (k, d) in dots.iter().enumerate() {
+        if over != Some(k) && d.x - free < 7.0 {
+            continue;
+        }
+        free = d.x;
         let (size, ring) = if over == Some(k) { (5.6, skin().gold) } else { (4.4, CABLE) };
         p.circle(*d, size, SCREEN, Stroke::new(2.0, ring));
         p.circle_filled(*d, 1.4, skin().words);
     }
     let shown = held.or(over).and_then(|k| Some((dots.get(k)?, lane.points.get(k)?.1)));
     if let Some((at, v)) = shown {
-        read(&p, *at, knob.name, knob.value(v));
+        read(&p, *at, title(i, target), knob.value(v));
     } else if let Some(at) = hover {
         // A point would come here.
         let now = lane.at(scale.second(at.x));
         p.circle(pos2(at.x, y(now)), 3.8, SCREEN, Stroke::new(1.5, CABLE));
-        read(&p, at, knob.name, knob.value(now));
+        read(&p, at, title(i, target), knob.value(now));
     }
 }
 
@@ -1021,7 +1121,17 @@ fn read(p: &Painter, at: Pos2, name: &str, value: f32) {
 
 /// What the line of a layer is about: what was chosen, or what it already has.
 fn chosen(app: &App, i: usize) -> Target {
-    let layer = &app.drawing.layers[i];
+    let Some(layer) = app.drawing.layers.get(i) else {
+        let d = &app.drawing;
+        let has = |t: &Target| match t {
+            Target::Effect { id, filter, .. } => {
+                d.effects.iter().any(|e| (e.id, e.filter) == (*id, *filter))
+            }
+            _ => true,
+        };
+        let known = app.arrange.shown.get(&i).copied().filter(has);
+        return known.or(d.lanes.first().map(|l| l.target)).unwrap_or(Target::Opacity);
+    };
     let has = |t: &Target| match t {
         Target::Knob { kind, nth, .. } => {
             layer.lane(*t).is_some() || layer.devices().contains(&(*kind, *nth))
@@ -1307,7 +1417,7 @@ fn duplicate(app: &mut App) {
     };
     let on = app.drawing.layers[i].name.clone();
     app.remember_on(icons::copy, "Copy clip", &on);
-    let copy = Clip { from: clip.to, to: clip.to + clip.length(), ..clip };
+    let copy = clip.moved_to(clip.to);
     let length = app.length;
     let place = app.drawing.layers[i].put_clip(copy, length);
     app.arrange.clip = Some((i, place));

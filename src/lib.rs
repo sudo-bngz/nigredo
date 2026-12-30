@@ -24,6 +24,7 @@ pub mod pen;
 pub mod project;
 mod raster;
 pub mod render;
+pub mod set;
 pub mod timeline;
 mod tools;
 pub mod track;

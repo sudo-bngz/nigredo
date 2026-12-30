@@ -463,11 +463,16 @@ fn grant(app: &mut App, subject: Subject, wish: Wish) {
     app.remember_on(icons::effects, text, &subject.name(&app.drawing));
     app.try_on(None);
     let list = wished(subject.effects(&app.drawing), &wish);
-    if subject == Subject::Layer {
+    let d = &mut app.drawing;
+    let lanes = match subject {
+        Subject::Layer => Some(&mut d.layers[d.active].lanes),
+        Subject::Sheet => Some(&mut d.lanes),
+        Subject::Group(_) => None,
+    };
+    if let Some(lanes) = lanes {
         // A line has nothing to turn without its effect.
-        let d = &mut app.drawing;
         let there = |id: u32, f: Filter| list.iter().any(|e| (e.id, e.filter) == (id, f));
-        d.layers[d.active].lanes.retain(|l| match l.target {
+        lanes.retain(|l| match l.target {
             Target::Effect { id, filter, .. } => there(id, filter),
             _ => true,
         });

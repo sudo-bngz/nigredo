@@ -18,7 +18,7 @@ use crate::layer::{Blend, Group, Layer, Placed};
 use crate::live::Scene;
 use crate::mark::{Again, Colour, Mark, Sample, Settings};
 use crate::patch::Patch;
-use crate::timeline::{Clip, Lane};
+use crate::timeline::{Clip, Lane, repair_lanes};
 
 /// Grows when older versions could no longer read the files.
 const VERSION: u32 = 2;
@@ -125,6 +125,8 @@ struct File {
     /// Those of the whole sheet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lanes: Vec<Lane>,
     /// The patches of the marks. Most marks share theirs with others.
     #[serde(default)]
     patches: Vec<Patch>,
@@ -164,6 +166,8 @@ struct FileVersion {
     dials: Vec<Dial>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     effects: Vec<Effect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lanes: Vec<Lane>,
 }
 
 fn usual_length() -> f32 {
@@ -200,6 +204,8 @@ struct FileLayer {
     clips: Option<Vec<Clip>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lanes: Vec<Lane>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inner: Vec<Lane>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     effects: Vec<Effect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,6 +331,7 @@ impl Project {
                 scenes: v.drawing.scenes.clone(),
                 dials: written_dials(&v.drawing),
                 effects: v.drawing.effects.clone(),
+                lanes: v.drawing.lanes.clone(),
             });
         }
         let hand = FileHand {
@@ -355,6 +362,7 @@ impl Project {
             scenes: d.scenes.clone(),
             dials: written_dials(d),
             effects: d.effects.clone(),
+            lanes: d.lanes.clone(),
             patches: shelf.0.iter().map(|p| (**p).clone()).collect(),
             place: [b.x0, b.y0, b.x1, b.y1],
             sheet: self.sheet.clone(),
@@ -400,6 +408,7 @@ impl Project {
                 scenes: v.scenes,
                 dials: dial::repaired(v.dials),
                 effects: v.effects,
+                lanes: v.lanes,
                 clock,
                 excerpt: None,
                 plays: false,
@@ -458,6 +467,7 @@ impl Project {
             scenes: file.scenes,
             dials: dial::repaired(file.dials),
             effects: file.effects,
+            lanes: file.lanes,
             seed: file.seed,
             paper: file.paper,
             active: file.active,
@@ -595,6 +605,7 @@ fn write_layer(l: &Layer) -> FileLayer {
         shared: Vec::new(),
         clips: l.clips.clone(),
         lanes: l.lanes.clone(),
+        inner: l.inner.clone(),
         effects: l.effects.clone(),
         group: l.group,
         id: l.id,
@@ -618,6 +629,7 @@ fn read_layer(
         marks: own.chain(shared).collect(),
         clips: l.clips,
         lanes: l.lanes,
+        inner: l.inner,
         effects: l.effects,
         group: l.group,
         id: l.id,
@@ -641,6 +653,7 @@ fn repaired_drawing(mut d: Drawing) -> Drawing {
         g.effects = repaired_effects(std::mem::take(&mut g.effects));
     }
     d.effects = repaired_effects(std::mem::take(&mut d.effects));
+    repair_lanes(&mut d.lanes);
     d.active = d.active.min(d.layers.len() - 1);
     d.tidy_groups();
     d.number_layers();

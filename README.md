@@ -124,6 +124,9 @@ click or its letter starts and stops on the beat, with a transition. A **scene**
 set of pads under one digit. The space bar taps the tempo, `b` goes to black, and
 **Output** opens the window for the projector. You can draw meanwhile.
 
+**Record** writes down what you play: pads, transitions, knobs and black become the
+clips and the automation of the arrangement, ready to be corrected and exported.
+
 [Play live, step by step](https://sudo-bngz.github.io/nigredo/first-set.html) teaches it
 in eight short films.
 

@@ -155,7 +155,7 @@ impl Drawing {
     }
 
     /// The position that the knobs give to something. The last of them wins.
-    fn turned(&self, turns: &Turns, pad: Option<Pad>, what: Target) -> Option<f32> {
+    pub(crate) fn turned(&self, turns: &Turns, pad: Option<Pad>, what: Target) -> Option<f32> {
         let all = self.dials.iter().zip(turns).rev();
         all.filter_map(|(dial, at)| Some((dial, (*at)?))).find_map(|(dial, at)| {
             let link = dial.links.iter().find(|l| (l.pad, l.what) == (pad, what))?;

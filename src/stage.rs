@@ -17,6 +17,7 @@ use nigredo::effect::Lens;
 use nigredo::geometry::{Bounds, Point, pt};
 use nigredo::live::{Light, Pad, Scene, Show, beats};
 use nigredo::render::View;
+use nigredo::set::Recorder;
 use nigredo::timeline::{Target, Way};
 use nigredo::track::Part;
 use nigredo::{Again, Clock, Drawing, Mark, Placed};
@@ -130,6 +131,8 @@ pub struct Live {
     sketched: HashSet<Pad>,
     sketching: HashSet<Pad>,
     looper: Looper,
+    /// Writes the set down.
+    pub recorder: Option<Recorder>,
     /// Where the hand has put the knobs, and where they are on their way there.
     asked: Turns,
     turns: Turns,
@@ -221,6 +224,7 @@ impl Live {
             sketched: HashSet::new(),
             sketching: HashSet::new(),
             looper: Looper { on: false, every: None, fades: Some(4.0), pass: None },
+            recorder: None,
             asked: [None; DIALS],
             turns: [None; DIALS],
             played: [None; DIALS],
@@ -407,7 +411,7 @@ pub fn under_hand(d: &Drawing) -> Pad {
 
 /// How the mark that the hand begins now comes back, if it does.
 pub fn again(app: &mut App) -> Option<Again> {
-    let round = beats(app.length, app.music.tempo);
+    let round = app.stage_loop().1;
     let d = &app.drawing;
     let live = app.live.as_mut().filter(|l| l.looper.on)?;
     let pad = under_hand(d);
@@ -456,6 +460,10 @@ fn last_pass(d: &Drawing) -> Option<u32> {
 
 impl App {
     pub fn toggle_live(&mut self) {
+        let records = self.live.as_ref().is_some_and(|l| l.recorder.is_some());
+        if records {
+            self.toggle_recording();
+        }
         if self.live.take().is_some() {
             self.surface = None;
             return;
@@ -514,6 +522,7 @@ impl App {
                 Deed::Press(Touch::Black) => live.black = !live.black,
                 Deed::Press(Touch::Loop) => live.looper.on = !live.looper.on,
                 Deed::Press(Touch::UndoTurn) => self.drop_loops(false),
+                Deed::Press(Touch::Record) => self.toggle_recording(),
                 Deed::Press(Touch::Dial(_)) => {}
             }
         }
@@ -526,6 +535,7 @@ impl App {
         frame: &mut eframe::Frame,
     ) -> Result<(), String> {
         let place = self.place();
+        let (length, round) = self.stage_loop();
         if self.gpu.is_none() {
             let gl = frame.gl().ok_or("The live view needs OpenGL.")?.clone();
             self.gpu = Some(Gpu::new(&gl, |t| frame.register_native_glow_texture(t))?);
@@ -556,7 +566,7 @@ impl App {
         if gpu.resize(size) {
             live.reels.values_mut().for_each(|r| (r.asked, r.waits) = (None, false));
         }
-        live.follow(d, self.length, view, size);
+        live.follow(d, length, view, size);
 
         for ready in live.unpacker.done.try_iter() {
             let (pad, of) = ready.key;
@@ -569,7 +579,6 @@ impl App {
                 }
             }
         }
-        let round = beats(self.length, self.music.tempo);
         // What is asked for now is shown at the next frame.
         let ahead = seconds.min(0.1) * f64::from(live.show.tempo) / 60.0;
         for (pad, reel) in &mut live.reels {
@@ -604,8 +613,8 @@ impl App {
                 continue;
             };
             if live.sketching.insert(pad) {
-                let now = (live.since(pad) / round).fract() as f32 * self.length;
-                let clock = Clock { now, length: self.length };
+                let now = (live.since(pad) / round).fract() as f32 * length;
+                let clock = Clock { now, length };
                 live.sketcher.ask(pad, Arc::new(only), view, size, clock);
             }
         }
@@ -648,15 +657,18 @@ impl App {
             Ink::Sketch(pad) => live.sketched.contains(pad),
         });
         // An effect that lives goes round with the loop, from the first beat.
-        let now = (live.show.beat() / round).fract() as f32 * self.length;
+        let now = (live.show.beat() / round).fract() as f32 * length;
         let lens = Lens {
             scale,
             origin: view.origin,
             paper: d.paper,
             whole: true,
             seed: d.seed,
-            clock: Clock { now, length: self.length },
+            clock: Clock { now, length },
         };
+        if let Some(recorder) = &mut live.recorder {
+            recorder.watch(&live.show, d, &live.played, live.light);
+        }
         let light = live.light * d.light(&live.played);
         let effects = d.played(&live.played);
         live.seen = Some(gpu.show(d.paper, &plates, ghost, &effects, &lens, light)?);
@@ -747,6 +759,47 @@ impl App {
         }
     }
 
+    /// How long the loops of the stage are, in seconds of a layer and in beats. A set
+    /// that was written down keeps those that it was played with.
+    pub fn stage_loop(&self) -> (f32, f64) {
+        match self.drawing.round() {
+            Some(r) => (r.length, f64::from(r.beats)),
+            None => (self.length, beats(self.length, self.music.tempo)),
+        }
+    }
+
+    /// Begins to write down what is played, or makes the arrangement of it.
+    fn toggle_recording(&mut self) {
+        let round = self.stage_loop();
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let Some(recorder) = live.recorder.take() else {
+            live.recorder = Some(Recorder::new(&live.show));
+            self.note.clear();
+            return;
+        };
+        // Without music, the film takes the tempo of the set.
+        let own = self.drawing.excerpt.is_none();
+        let tempo = if own { live.show.tempo } else { self.music.tempo };
+        let Some((film, length)) = recorder.film(&self.drawing, round, tempo) else {
+            self.note = "Nothing was played: the arrangement is as it was.".into();
+            return;
+        };
+        self.remember_on(icons::live, "Record a set", "");
+        self.settle();
+        self.drawing = film;
+        self.music.tempo = tempo;
+        self.set_end(length);
+        self.arrange.fit = true;
+        self.redraw_layers();
+        let bars = (length / self.music.bar()).round();
+        let plural = if bars > 1.0 { "s" } else { "" };
+        self.note = format!(
+            "Your set is in the arrangement: {bars:.0} bar{plural}. Undo brings back the former one."
+        );
+    }
+
     /// Removes the last turn of the looper on this layer, or all of them.
     fn drop_loops(&mut self, all: bool) {
         if self.wet.is_some() {
@@ -794,12 +847,14 @@ impl App {
             live.black = !live.black;
         } else if place == Key::N && !repeat {
             live.looper.on = !live.looper.on;
+        } else if place == Key::C && !repeat {
+            self.toggle_recording();
         } else if place == Key::Backspace && !repeat {
             self.drop_loops(false);
         } else if place == Key::Escape && live.midi.teaches {
             live.midi.toggle_teaching();
         } else {
-            let mine = [Key::Space, Key::B, Key::N, Key::Backspace, Key::Enter];
+            let mine = [Key::Space, Key::B, Key::N, Key::C, Key::Backspace, Key::Enter];
             return mine.contains(&place);
         }
         true
@@ -835,6 +890,7 @@ enum Wish {
     Remove(usize),
     DropTurn,
     DropAll,
+    Record,
     /// Gives a knob what it moves. The flag says that a slider is on its way.
     Dial(usize, Dial, bool),
     /// Waits for a control of a controller for this.
@@ -984,6 +1040,7 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
             live.black = !live.black;
         }
         teach(ui, &live.midi, Touch::Black, black.rect, wish);
+        show_recording(ui, live, wish);
         let names = live.midi.names().join(", ");
         let hint = if names.is_empty() {
             "No MIDI controller is plugged in.".to_owned()
@@ -1016,6 +1073,45 @@ fn show_head(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>) {
         let ink = if text.ends_with("fps") { skin().dim } else { skin().alert };
         ui.label(RichText::new(text).size(11.0).color(ink)).on_hover_text(hint);
     });
+}
+
+/// The button that writes the set down, with how long it is already.
+fn show_recording(ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
+    let on = live.recorder.is_some();
+    let text = match live.recorder.as_ref().map(Recorder::beats) {
+        None => "Record".to_owned(),
+        Some(None) => "Waits".to_owned(),
+        Some(Some(beats)) => format!("Bar {}", (beats / 4.0).floor() + 1.0),
+    };
+    let words = ui.painter().layout_no_wrap(text, FontId::proportional(11.5), skin().text);
+    // It keeps its width while it counts.
+    let size = vec2((words.size().x + 27.0).max(66.0), 20.0);
+    let (r, hit) = ui.allocate_exact_size(size, Sense::click());
+    let fill = match (on, hit.hovered()) {
+        (true, _) => PRESSED,
+        (_, true) => skin().lifted,
+        _ => skin().key,
+    };
+    ui.painter().rect_filled(r, 3.0, fill);
+    let c = pos2(r.left() + 11.0, r.center().y);
+    let waits = live.recorder.as_ref().is_some_and(|k| k.beats().is_none());
+    if on && !(waits && live.show.beat().fract() >= 0.5) {
+        ui.painter().circle_filled(c, 4.5, skin().alert);
+    } else {
+        ui.painter().circle_stroke(c, 4.0, Stroke::new(1.5, skin().alert));
+    }
+    let ink = if on { Color32::WHITE } else { skin().text };
+    let at = pos2(r.left() + 20.0, r.center().y - words.size().y / 2.0);
+    ui.painter().galley_with_override_text_color(at, words, ink);
+    let hint = if on {
+        "Stops, and makes the arrangement of what you played (C)"
+    } else {
+        "Writes down what you play: pads, scenes, knobs and black become the arrangement (C)"
+    };
+    if hit.on_hover_text(hint).clicked() && !live.midi.teaches {
+        *wish = Some(Wish::Record);
+    }
+    teach(ui, &live.midi, Touch::Record, r, wish);
 }
 
 /// Listens or not, and shows each part of what is heard.
@@ -1144,7 +1240,7 @@ fn show_looper(app: &App, ui: &mut Ui, live: &mut Live, wish: &mut Option<Wish>)
     }
     teach(ui, &live.midi, Touch::Loop, r, wish);
 
-    let round = beats(app.length, app.music.tempo) as u32;
+    let round = app.stage_loop().1 as u32;
     let long = |n: u32| match n {
         1 => "1 beat".to_owned(),
         2 | 3 => format!("{n} beats"),
@@ -1344,7 +1440,7 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                     cap(ui, r.min + vec2(14.0, 14.0), key.symbol_or_name());
                 }
                 if let Some((_, since)) = live.show.pose(*pad) {
-                    let round = beats(app.length, app.music.tempo);
+                    let round = app.stage_loop().1;
                     let share = (since / round).fract() as f32;
                     let y = screen.bottom() - 1.5;
                     let x = screen.left()..=screen.left() + screen.width() * share;
@@ -1845,6 +1941,7 @@ fn grant(app: &mut App, wish: Wish) {
             app.drawing.scenes.remove(i);
         }
         Wish::DropTurn => app.drop_loops(false),
+        Wish::Record => app.toggle_recording(),
         Wish::DropAll => app.drop_loops(true),
         Wish::Dial(i, dial, slides) => {
             let name = format!("Knob {}", i + 1);

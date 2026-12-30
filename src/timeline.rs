@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::chance::hash;
+use crate::drawing::Clock;
 use crate::effect::{Effect, Filter};
 use crate::geometry::{Placement, Point};
 use crate::layer::Layer;
@@ -21,6 +22,34 @@ pub struct Clip {
     pub enter: Transition,
     #[serde(default)]
     pub leave: Transition,
+    /// The layer goes round by itself there, as it did on stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<Round>,
+}
+
+/// A layer that has its own time in a clip, whatever that of the film is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Round {
+    /// A moment of the film at which it begins again. It can be before the clip.
+    pub zero: f32,
+    /// How many seconds of the film a round takes.
+    pub takes: f32,
+    /// How many seconds of the layer are in it.
+    pub length: f32,
+    /// How many beats it has.
+    pub beats: f32,
+}
+
+impl Round {
+    /// The beats per minute of the set that it comes from.
+    pub fn tempo(&self) -> f32 {
+        (self.beats * 60.0 / self.takes).clamp(20.0, 400.0)
+    }
+
+    fn is_safe(&self) -> bool {
+        self.zero.is_finite()
+            && [self.takes, self.length, self.beats].iter().all(|v| (0.05..=36e3).contains(v))
+    }
 }
 
 /// The shortest that a clip can be.
@@ -28,7 +57,15 @@ pub const SHORTEST: f32 = 0.05;
 
 impl Clip {
     pub fn new(from: f32, to: f32) -> Self {
-        Self { from, to, enter: Transition::default(), leave: Transition::default() }
+        let still = Transition::default();
+        Self { from, to, enter: still, leave: still, round: None }
+    }
+
+    /// The same clip elsewhere in the film.
+    pub fn moved_to(self, from: f32) -> Self {
+        let by = from - self.from;
+        let round = self.round.map(|r| Round { zero: r.zero + by, ..r });
+        Self { from, to: self.to + by, round, ..self }
     }
 
     pub fn length(&self) -> f32 {
@@ -375,6 +412,51 @@ impl Mask {
     }
 }
 
+/// How lines lay a layer at some moment.
+fn lined(lanes: &[Lane], now: f32, opacity: f32) -> Pose {
+    let read = |t: Target| lanes.iter().find(|l| l.target == t).map(|l| t.knob().value(l.at(now)));
+    Pose {
+        opacity: read(Target::Opacity).map_or(opacity, |v| v / 100.0),
+        shift: (
+            read(Target::X).unwrap_or(0.0) / 100.0,
+            // Up on the line is up on the sheet.
+            -read(Target::Y).unwrap_or(0.0) / 100.0,
+        ),
+        size: read(Target::Size).unwrap_or(1.0),
+        turn: read(Target::Turn).unwrap_or(0.0),
+        drawn: 1.0,
+        mask: None,
+    }
+}
+
+/// Effects as the lines have them at some moment.
+pub fn turned_effects(effects: &[Effect], lanes: &[Lane], now: f32) -> Vec<Effect> {
+    let mut list = effects.to_vec();
+    for lane in lanes {
+        if let Target::Effect { id, filter, knob } = lane.target
+            && let Some(e) = list.iter_mut().find(|e| (e.id, e.filter) == (id, filter))
+            && let Some(at) = e.knobs.get_mut(usize::from(knob))
+        {
+            *at = lane.at(now);
+        }
+    }
+    list
+}
+
+/// Makes the lines that a file has safe to follow.
+pub fn repair_lanes(lanes: &mut Vec<Lane>) {
+    let good = |v: f32| v.clamp(0.0, 36_000.0);
+    let mut known = Vec::new();
+    lanes.retain_mut(|l| {
+        l.points.retain(|p| p.0.is_finite() && p.1.is_finite());
+        l.points.iter_mut().for_each(|p| *p = (good(p.0), p.1.clamp(0.0, 1.0)));
+        l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let keeps = !l.points.is_empty() && l.target.exists() && !known.contains(&l.target);
+        known.push(l.target);
+        keeps
+    });
+}
+
 impl Layer {
     /// Whether the moment of the film changes anything to it, besides its marks.
     pub fn is_timed(&self) -> bool {
@@ -384,7 +466,7 @@ impl Layer {
     /// Whether its shapes themselves change, and not only its opacity.
     pub fn is_stirred(&self) -> bool {
         let own = |t: &Target| matches!(t, Target::Opacity | Target::Effect { .. });
-        self.lanes.iter().any(|l| !own(&l.target))
+        self.lanes.iter().chain(&self.inner).any(|l| !own(&l.target))
     }
 
     pub fn lane(&self, target: Target) -> Option<&Lane> {
@@ -420,44 +502,75 @@ impl Layer {
 
     /// Its effects as the lines have them at this moment.
     pub fn effects_at(&self, now: f32) -> Vec<Effect> {
-        let mut list = self.effects.clone();
-        for lane in &self.lanes {
-            if let Target::Effect { id, filter, knob } = lane.target
-                && let Some(e) = list.iter_mut().find(|e| (e.id, e.filter) == (id, filter))
-                && let Some(at) = e.knobs.get_mut(usize::from(knob))
-            {
-                *at = lane.at(now);
+        match self.inner_at(now) {
+            Some(own) => {
+                let list = turned_effects(&self.effects, &self.inner, own);
+                turned_effects(&list, &self.lanes, now)
             }
+            None => turned_effects(&self.effects, &self.lanes, now),
         }
-        list
+    }
+
+    /// The lines of its loop on stage: those of its rounds if it was played there,
+    /// where the others are what the hand did.
+    pub fn loop_lanes(&self) -> &[Lane] {
+        let played = self.clips.iter().flatten().any(|c| c.round.is_some());
+        if played { &self.inner } else { &self.lanes }
+    }
+
+    /// Its own time, where it has lines that follow it.
+    fn inner_at(&self, now: f32) -> Option<f32> {
+        if self.inner.is_empty() {
+            return None;
+        }
+        let clip = self.clips.iter().flatten().find(|c| c.holds(now))?;
+        clip.round.map(|_| self.clock(Clock { now, length: 1.0 }).now)
+    }
+
+    /// How the lines of its rounds lay it, before the others do.
+    pub fn inner_pose(&self, now: f32) -> Option<Pose> {
+        Some(lined(&self.inner, self.inner_at(now)?, 1.0))
+    }
+
+    /// The time of its marks and of its effects at a moment of the film: another
+    /// one than that of the film in the clips where it goes round by itself.
+    pub fn clock(&self, film: Clock) -> Clock {
+        let clip = self.clips.iter().flatten().find(|c| c.holds(film.now));
+        clip.and_then(|c| c.round).map_or(film, |r| {
+            let share = ((film.now - r.zero) / r.takes).rem_euclid(1.0);
+            Clock { now: share * r.length, length: r.length }
+        })
     }
 
     /// The knobs that are turned at this moment.
     pub fn turned(&self, now: f32) -> Vec<Turned> {
-        let lanes = self.lanes.iter().filter_map(|l| match l.target {
-            Target::Knob { kind, nth, knob } => {
-                Some(Turned { kind, nth, knob, position: l.at(now) })
-            }
-            _ => None,
-        });
-        lanes.collect()
+        let read = |lanes: &[Lane], now: f32| -> Vec<Turned> {
+            let knobs = lanes.iter().filter_map(|l| match l.target {
+                Target::Knob { kind, nth, knob } => {
+                    Some(Turned { kind, nth, knob, position: l.at(now) })
+                }
+                _ => None,
+            });
+            knobs.collect()
+        };
+        let mut all = read(&self.lanes, now);
+        if let Some(own) = self.inner_at(now) {
+            let same = |a: &Turned, b: &Turned| (a.kind, a.nth, a.knob) == (b.kind, b.nth, b.knob);
+            let more = read(&self.inner, own).into_iter();
+            let more: Vec<_> = more.filter(|t| !all.iter().any(|o| same(o, t))).collect();
+            all.extend(more);
+        }
+        all
     }
 
     /// How it is at this moment, or `None` when it is not in the film.
     pub fn pose(&self, now: f32) -> Option<Pose> {
-        let read = |t: Target| self.lane(t).map(|l| t.knob().value(l.at(now)));
-        let mut pose = Pose {
-            opacity: read(Target::Opacity).map_or(self.opacity, |v| v / 100.0),
-            shift: (
-                read(Target::X).unwrap_or(0.0) / 100.0,
-                // Up on the line is up on the sheet.
-                -read(Target::Y).unwrap_or(0.0) / 100.0,
-            ),
-            size: read(Target::Size).unwrap_or(1.0),
-            turn: read(Target::Turn).unwrap_or(0.0),
-            drawn: 1.0,
-            mask: None,
-        };
+        let inner = self.inner_at(now).and_then(|own| {
+            let lane = self.inner.iter().find(|l| l.target == Target::Opacity)?;
+            Some(lane.at(own))
+        });
+        let mut pose = lined(&self.lanes, now, if inner.is_some() { 1.0 } else { self.opacity });
+        pose.opacity *= inner.unwrap_or(1.0);
         let Some(clips) = &self.clips else {
             return Some(pose);
         };
@@ -531,6 +644,9 @@ impl Layer {
             }
             clip.enter.seconds *= by;
             clip.leave.seconds *= by;
+            if let Some(r) = &mut clip.round {
+                (r.zero, r.takes) = (r.zero * by, r.takes * by);
+            }
         }
         self.lanes.iter_mut().flat_map(|l| &mut l.points).for_each(|p| p.0 *= by);
     }
@@ -542,6 +658,7 @@ impl Layer {
             for c in clips.iter_mut() {
                 (c.from, c.to) = (good(c.from), good(c.to));
                 (c.enter.seconds, c.leave.seconds) = (good(c.enter.seconds), good(c.leave.seconds));
+                c.round = c.round.filter(Round::is_safe);
             }
             clips.retain(|c| c.length() >= SHORTEST);
             clips.sort_by(|a, b| a.from.total_cmp(&b.from));
@@ -554,14 +671,7 @@ impl Layer {
                 free
             });
         }
-        let mut known = Vec::new();
-        self.lanes.retain_mut(|l| {
-            l.points.retain(|p| p.0.is_finite() && p.1.is_finite());
-            l.points.iter_mut().for_each(|p| *p = (good(p.0), p.1.clamp(0.0, 1.0)));
-            l.points.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let keeps = !l.points.is_empty() && l.target.exists() && !known.contains(&l.target);
-            known.push(l.target);
-            keeps
-        });
+        repair_lanes(&mut self.lanes);
+        repair_lanes(&mut self.inner);
     }
 }
