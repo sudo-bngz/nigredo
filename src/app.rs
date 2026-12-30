@@ -1291,12 +1291,16 @@ impl App {
     fn begin(&mut self, ui: &Ui, preset: &Preset) {
         self.note.clear();
         match preset.family {
-            Family::Music if self.drawing.excerpt.is_none() && !self.music.is_reading() => {
+            Family::Music | Family::Rave
+                if self.drawing.excerpt.is_none() && !self.music.is_reading() =>
+            {
                 self.put_on(Track::groove());
                 self.run(ui);
                 self.note = "This is the built-in groove. Music opens a track of yours.".into();
             }
-            Family::Motion | Family::Music if !self.film.as_ref().is_some_and(|f| f.runs) => {
+            Family::Motion | Family::Music | Family::Rave
+                if !self.film.as_ref().is_some_and(|f| f.runs) =>
+            {
                 self.toggle_film(ui);
             }
             _ => {}

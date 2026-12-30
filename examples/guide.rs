@@ -179,6 +179,7 @@ fn preset_art(p: &Preset, groove: &Arc<Track>) -> Art {
     let made = art((400.0, 400.0), vec![patched((p.make)(), BLACK, samples, c)]);
     match p.family {
         Family::Music => made.music(groove, 2.0),
+        Family::Rave => made.paper([12, 6, 22]).music(groove, 2.0),
         Family::Motion => made.film(6.0),
         _ => made,
     }

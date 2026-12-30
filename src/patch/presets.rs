@@ -26,10 +26,12 @@ pub enum Family {
     Motion,
     /// They need a track.
     Music,
+    /// They need a track too, and a dark paper.
+    Rave,
 }
 
 impl Family {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Ink,
         Self::Growth,
         Self::Symmetry,
@@ -37,6 +39,7 @@ impl Family {
         Self::Noise,
         Self::Motion,
         Self::Music,
+        Self::Rave,
     ];
 
     pub fn name(self) -> &'static str {
@@ -48,6 +51,7 @@ impl Family {
             Self::Noise => "Noise",
             Self::Motion => "Motion",
             Self::Music => "Music",
+            Self::Rave => "Rave",
         }
     }
 }
@@ -73,6 +77,10 @@ const MIDS: u8 = Part::Mids as u8;
 const HATS: u8 = Part::Hats as u8;
 const HIGHS: u8 = Part::Highs as u8;
 const LEVEL: u8 = Part::Level as u8;
+
+/// The two lights of the Rave family.
+const VIOLET: f32 = 276.0;
+const ACID: f32 = 118.0;
 
 struct Builder {
     patch: Patch,
@@ -654,6 +662,125 @@ presets! {
             b.wire_out((track, KICK), letters, "Size", 0.42);
             let glitch = b.ink(Kind::Glitch, &[("Amount", 0.0), ("Flow", 6.0)]);
             b.wire_out((track, MIDS), glitch, "Amount", 0.45);
+        }
+    }
+    Rave {
+        "Warp tunnel", "you fall into it, two colors in turn", |b| {
+            let track = b.track(0.25);
+            for (scale, hue, light) in [(1.39, VIOLET, 0.62), (1.0, ACID, 0.5)] {
+                b.ink(Kind::Line, &[("Width", 20.0)]);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                b.ink(Kind::Kaleidoscope, &[("Folds", 4.0)]);
+                b.ink(Kind::Echo, &[("Copies", 6.0), ("Shrink", 0.5184), ("Fade", 0.97), ("Turn", 12.0)]);
+                let zoom = b.ink(Kind::Move, &[("Scale", scale)]);
+                b.turn(zoom, 1);
+                // One round brings each square to the size and the angle of the next.
+                let saw = b.control(Kind::Lfo, &[SAW, TOGETHER], &[("Flow", -1.0833)]);
+                b.wire(saw, zoom, "Scale", 0.0713);
+                b.wire(saw, zoom, "Turn", -12.0 / 720.0);
+                let beat = b.ink(Kind::Move, &[]);
+                b.turn(beat, 1);
+                b.wire_out((track, KICK), beat, "Turn", 0.03);
+            }
+        }
+        "Laser cage", "beams that cross on the kick", |b| {
+            let track = b.track(0.22);
+            for (hue, light, spin, sign) in [(VIOLET, 0.62, 0.125, 1.0), (ACID, 0.5, -0.125, -1.0)] {
+                let beam = b.ink(Kind::Line, &[("Width", 3.0)]);
+                b.wire_out((track, KICK), beam, "Width", 0.14);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                b.ink(Kind::Echo, &[("Copies", 5.0), ("Shrink", 0.8), ("Fade", 0.85), ("Turn", 7.0 * sign)]);
+                let folds = b.ink(Kind::Kaleidoscope, &[("Folds", 6.0)]);
+                let saw = b.control(Kind::Lfo, &[SAW, TOGETHER], &[("Flow", spin)]);
+                b.wire(saw, folds, "Turn", -0.5);
+            }
+        }
+        "Acid prism", "triangles that turn against each other", |b| {
+            let track = b.track(0.3);
+            for (hue, light, size, sign) in [(VIOLET, 0.6, 1.0, 1.0), (ACID, 0.48, 0.86, -1.0)] {
+                let side = b.ink(Kind::Line, &[("Width", 13.0)]);
+                b.wire_out((track, KICK), side, "Width", 0.12);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                b.ink(Kind::Kaleidoscope, &[("Folds", 3.0)]);
+                let knobs = [("Copies", 7.0), ("Shrink", 0.76), ("Fade", 0.9), ("Turn", 6.0 * sign)];
+                let echo = b.ink(Kind::Echo, &knobs);
+                b.wire_out((track, MIDS), echo, "Turn", 0.35 * sign);
+                let turn = b.ink(Kind::Move, &[("Scale", size)]);
+                b.turn(turn, 1);
+                let saw = b.control(Kind::Lfo, &[SAW, TOGETHER], &[("Flow", 0.125 * sign)]);
+                b.wire(saw, turn, "Turn", -0.5);
+                b.wire_out((track, KICK), turn, "Scale", 0.05);
+            }
+        }
+        "Oscilloscope", "the track runs along a thin green line", |b| {
+            let track = b.control(Kind::Track, &[LENGTH], &[("Decay", 0.2), ("Spread", 0.35)]);
+            for (hue, light, turn) in [(VIOLET, 0.6, 90.0), (ACID, 0.5, 0.0)] {
+                let line = b.ink(Kind::Ink, &[("Width", 2.5), ("Chaos", 0.0)]);
+                b.wire_out((track, KICK), line, "Width", 0.26);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                let whole = b.ink(Kind::Move, &[("Turn", turn)]);
+                b.turn(whole, 1);
+                let beat = b.track(0.25);
+                b.wire_out((beat, KICK), whole, "Scale", 0.04);
+                b.ink(Kind::Echo, &[("Copies", 3.0), ("Shrink", 0.9), ("Fade", 0.5), ("Turn", 4.0)]);
+            }
+        }
+        "Hexagon city", "a lattice that breathes with the bass", |b| {
+            let track = b.track(0.3);
+            for (hue, light, x) in [(VIOLET, 0.55, 0.0), (ACID, 0.5, 60.0)] {
+                b.ink(Kind::Ellipse, &[("Sides", 6.0)]);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                let size = b.ink(Kind::Move, &[("Scale", 0.45), ("X", x)]);
+                b.wire_out((track, KICK), size, "Scale", 0.12);
+                b.ink(Kind::Kaleidoscope, &[("Folds", 6.0)]);
+                b.ink(Kind::Echo, &[("Copies", 4.0), ("Shrink", 0.62), ("Fade", 0.85), ("Turn", 30.0)]);
+                let whole = b.ink(Kind::Move, &[]);
+                b.turn(whole, 1);
+                let saw = b.control(Kind::Lfo, &[SAW, TOGETHER], &[("Flow", 0.0625)]);
+                b.wire(saw, whole, "Turn", -0.5);
+            }
+        }
+        "Strobe", "bars that jump on every beat", |b| {
+            let track = b.track(0.14);
+            for (part, hue, light, seed) in [(KICK, ACID, 0.5, 2.1667), (HATS, VIOLET, 0.62, 4.3333)] {
+                b.ink(Kind::Rectangle, &[]);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                let place = b.ink(Kind::Move, &[]);
+                let jump = b.control(Kind::Chance, &[STEP, TOGETHER], &[("Flow", seed)]);
+                b.wire(jump, place, "Y", 0.5);
+                b.ink(Kind::Mirror, &[]);
+                let light = b.ink(Kind::Vca, &[("Level", 0.15)]);
+                b.wire_out((track, part), light, "Level", 1.0);
+            }
+        }
+        "Sonar", "rings that leave on the kick", |b| {
+            let track = b.track(0.4);
+            for (part, hue, light, size) in [(HATS, VIOLET, 0.6, 1.0), (KICK, ACID, 0.48, 0.9)] {
+                b.ink(Kind::Line, &[("Width", 10.0)]);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                b.ink(Kind::Kaleidoscope, &[("Folds", 6.0)]);
+                let echo = b.ink(Kind::Echo, &[("Copies", 7.0), ("Shrink", 0.76), ("Fade", 0.88)]);
+                b.wire_out((track, part), echo, "Shrink", 0.28);
+                let ring = b.ink(Kind::Move, &[("Scale", size)]);
+                b.turn(ring, 1);
+            }
+        }
+        "Star gate", "a wheel of triangles that opens and shuts", |b| {
+            let track = b.track(0.35);
+            for (hue, light, sign) in [(ACID, 0.48, 1.0), (VIOLET, 0.6, -1.0)] {
+                b.ink(Kind::Ellipse, &[("Sides", 3.0)]);
+                b.ink(Kind::Colour, &[("Hue", hue), ("Depth", 0.95), ("Light", light)]);
+                let tooth = b.ink(Kind::Move, &[]);
+                b.wire_out((track, KICK), tooth, "Turn", 0.17 * sign);
+                b.wire_out((track, BASS), tooth, "Scale", 0.06);
+                b.ink(Kind::Kaleidoscope, &[("Folds", 12.0)]);
+                let knobs = [("Copies", 6.0), ("Shrink", 0.7), ("Fade", 0.92), ("Turn", 15.0)];
+                b.ink(Kind::Echo, &knobs);
+                let wheel = b.ink(Kind::Move, &[("Scale", 0.86 + 0.14 * sign)]);
+                b.turn(wheel, 1);
+                let saw = b.control(Kind::Lfo, &[SAW, TOGETHER], &[("Flow", 0.0625 * sign)]);
+                b.wire(saw, wheel, "Turn", -0.5);
+            }
         }
     }
 }

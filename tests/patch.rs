@@ -175,8 +175,8 @@ fn presets_and_files_survive_the_trip() {
         let p = make();
         assert!(!shapes(&p).is_empty(), "{name}");
         assert_eq!(Patch::from_file(&p.to_file()).unwrap(), p, "{name}");
-        assert_eq!(p.uses(Kind::Track), *family == Family::Music, "{name}");
-        if !matches!(family, Family::Motion | Family::Music) {
+        assert_eq!(p.uses(Kind::Track), matches!(family, Family::Music | Family::Rave), "{name}");
+        if !matches!(family, Family::Motion | Family::Music | Family::Rave) {
             continue;
         }
         let mark = mark(p);
