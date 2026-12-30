@@ -106,5 +106,6 @@ fn mark(i: usize, patch: Arc<Patch>) -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }

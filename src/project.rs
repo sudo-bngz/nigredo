@@ -16,12 +16,13 @@ use crate::effect::{Effect, number};
 use crate::geometry::{Bounds, Placement, Point, pt};
 use crate::layer::{Blend, Group, Layer, Placed};
 use crate::live::Scene;
-use crate::mark::{Again, Colour, Mark, Sample, Settings};
+use crate::mark::{Again, Colour, Import, Mark, Sample, Settings};
+use crate::media::Media;
 use crate::patch::Patch;
 use crate::timeline::{Clip, Lane, repair_lanes};
 
 /// Grows when older versions could no longer read the files.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 pub const EXTENSION: &str = "nigredo";
 
 /// Everything that a file brings back.
@@ -130,6 +131,9 @@ struct File {
     /// The patches of the marks. Most marks share theirs with others.
     #[serde(default)]
     patches: Vec<Patch>,
+    /// The pictures and the videos of the marks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    media: Vec<FileMedia>,
     /// Left, top, right, bottom.
     place: [f32; 4],
     #[serde(default)]
@@ -232,6 +236,10 @@ struct FileMark {
     place: Option<Placement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     twin: Option<usize>,
+    /// The place of its picture among those of the file, and whether it goes with the
+    /// loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    import: Option<(usize, bool)>,
     /// Across, down, time, pressure and sound of each reading.
     samples: Vec<(f32, f32, f32, Option<f32>, f32)>,
 }
@@ -272,9 +280,54 @@ struct FileStand {
     patch: usize,
 }
 
-/// Gives each patch a place in the file, once.
+/// A picture or a video that marks hold.
+#[derive(Serialize, Deserialize)]
+struct FileMedia {
+    name: String,
+    /// From the folder of the file, then from the root of the disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    near: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<PathBuf>,
+    size: (u32, u32),
+    #[serde(default)]
+    seconds: f32,
+    /// The file itself, if it is not too large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<String>,
+}
+
+fn write_media(m: &Media, folder: Option<&Path>) -> FileMedia {
+    FileMedia {
+        name: m.name.clone(),
+        near: m.path.as_deref().zip(folder).and_then(|(p, f)| near(p, f)),
+        path: m.path.clone(),
+        size: m.size,
+        seconds: m.seconds,
+        data: m.text().map(str::to_owned),
+    }
+}
+
+fn read_media(m: FileMedia, folder: Option<&Path>) -> Media {
+    use base64::Engine as _;
+    let bytes = m.data.and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok());
+    let path = found(m.near, m.path, folder);
+    Media::known(m.name, path, bytes, m.size, m.seconds)
+}
+
+/// Where a file is now. From the file first: it may have moved with what it needs.
+/// Then where it was, then under the same name in the folder of the file.
+fn found(near: Option<PathBuf>, path: Option<PathBuf>, folder: Option<&Path>) -> Option<PathBuf> {
+    let from_here = near.zip(folder).map(|(near, f)| straight(&f.join(near)));
+    let name = path.as_deref().and_then(Path::file_name);
+    let beside = name.zip(folder).map(|(name, f)| f.join(name));
+    let all = [from_here, path.clone(), beside];
+    all.into_iter().flatten().find(|p| p.is_file()).or(path)
+}
+
+/// Gives each patch and each picture a place in the file, once.
 #[derive(Default)]
-struct Shelf(Vec<Arc<Patch>>);
+struct Shelf(Vec<Arc<Patch>>, Vec<Arc<Media>>);
 
 impl Shelf {
     fn place(&mut self, patch: &Arc<Patch>) -> usize {
@@ -283,6 +336,13 @@ impl Shelf {
         self.0.iter().rposition(same).unwrap_or_else(|| {
             self.0.push(patch.clone());
             self.0.len() - 1
+        })
+    }
+
+    fn media(&mut self, media: &Arc<Media>) -> usize {
+        self.1.iter().position(|m| Arc::ptr_eq(m, media)).unwrap_or_else(|| {
+            self.1.push(media.clone());
+            self.1.len() - 1
         })
     }
 }
@@ -353,7 +413,8 @@ impl Project {
         });
         let b = self.place;
         let file = File {
-            nigredo: VERSION,
+            // Those that do not need it can be opened by the versions before.
+            nigredo: if shelf.1.is_empty() { VERSION - 1 } else { VERSION },
             seed: d.seed,
             paper: d.paper,
             active: d.active,
@@ -364,6 +425,7 @@ impl Project {
             effects: d.effects.clone(),
             lanes: d.lanes.clone(),
             patches: shelf.0.iter().map(|p| (**p).clone()).collect(),
+            media: shelf.1.iter().map(|m| write_media(m, folder)).collect(),
             place: [b.x0, b.y0, b.x1, b.y1],
             sheet: self.sheet.clone(),
             length: d.clock.length,
@@ -389,16 +451,18 @@ impl Project {
         let file: File = serde_json::from_str(text).map_err(|e| format!("it is damaged: {e}"))?;
         let patches: Vec<Arc<Patch>> =
             file.patches.into_iter().map(|p| Arc::new(p.repaired())).collect();
-        let patch = |i: Option<usize>| i.and_then(|i| patches.get(i)).cloned();
+        let media = file.media.into_iter().map(|m| Arc::new(read_media(m, folder)));
+        let shelf = Shelf(patches, media.collect());
+        let patch = |i: Option<usize>| i.and_then(|i| shelf.0.get(i)).cloned();
         let layers: Vec<Layer> =
-            file.layers.into_iter().map(|l| read_layer(l, &patch, &[])).collect();
+            file.layers.into_iter().map(|l| read_layer(l, &shelf, &[])).collect();
         let mut marks: Vec<Placed> = layers.iter().flat_map(|l| l.marks.iter().cloned()).collect();
         if !file.versions.is_empty() {
-            marks.extend(file.former.into_iter().map(|m| read_mark(m, &patch)));
+            marks.extend(file.former.into_iter().map(|m| read_mark(m, &shelf)));
         }
         let clock = Clock { now: 0.0, length: within(file.length, 0.5, 36_000.0, usual_length()) };
         let version = |v: FileVersion| {
-            let layers = v.layers.into_iter().map(|l| read_layer(l, &patch, &marks)).collect();
+            let layers = v.layers.into_iter().map(|l| read_layer(l, &shelf, &marks)).collect();
             let still = Drawing {
                 solo: Vec::new(),
                 seed: v.seed,
@@ -430,20 +494,11 @@ impl Project {
             density: s.density.clamp(1, 2400),
             ..s
         });
-        let cue = file.music.map(|m| {
-            // From the file first: it may have moved with its music. Then where it
-            // was, then under the same name in the folder of the file.
-            let from_here = m.near.zip(folder).map(|(near, f)| straight(&f.join(near)));
-            let name = m.path.as_deref().and_then(Path::file_name);
-            let beside = name.zip(folder).map(|(name, f)| f.join(name));
-            let track = [from_here, m.path.clone(), beside];
-            let track = track.into_iter().flatten().find(|p| p.is_file()).or(m.path);
-            Cue {
-                track,
-                from: within(m.from, 0.0, 1e6, 0.0),
-                tempo: within(m.tempo, 40.0, 240.0, 120.0),
-                bars: m.bars.min(512),
-            }
+        let cue = file.music.map(|m| Cue {
+            track: found(m.near, m.path, folder),
+            from: within(m.from, 0.0, 1e6, 0.0),
+            tempo: within(m.tempo, 40.0, 240.0, 120.0),
+            bars: m.bars.min(512),
         });
         let hand = file.hand.map_or_else(Hand::default, |h| {
             let mut ids = std::collections::HashSet::new();
@@ -554,11 +609,12 @@ fn write_mark(p: &Placed, shelf: &mut Shelf) -> FileMark {
         again: m.again,
         place: m.place,
         twin: m.twin,
+        import: m.import.as_ref().map(|i| (shelf.media(&i.media), i.fits)),
         samples: m.samples.iter().map(|s| (s.at.x, s.at.y, s.time, s.pressure, s.sound)).collect(),
     }
 }
 
-fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) -> Placed {
+fn read_mark(m: FileMark, shelf: &Shelf) -> Placed {
     let far = 1e5;
     let samples = m
         .samples
@@ -574,7 +630,10 @@ fn read_mark(m: FileMark, patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>) 
     let [x, y] = m.centre.map(|v| within(v, -far, far, 0.0));
     let mark = Mark {
         settings: repaired(m.settings),
-        patch: patch(m.patch),
+        patch: m.patch.and_then(|i| shelf.0.get(i)).cloned(),
+        import: m
+            .import
+            .and_then(|(i, fits)| Some(Import { media: shelf.1.get(i)?.clone(), fits })),
         samples,
         centre: Point { x, y },
         again: m.again.map(repaired_again),
@@ -615,12 +674,8 @@ fn write_layer(l: &Layer) -> FileLayer {
 }
 
 /// `all` has the marks that the layers of the versions tell by their places.
-fn read_layer(
-    l: FileLayer,
-    patch: &impl Fn(Option<usize>) -> Option<Arc<Patch>>,
-    all: &[Placed],
-) -> Layer {
-    let own = l.marks.into_iter().map(|m| read_mark(m, patch));
+fn read_layer(l: FileLayer, shelf: &Shelf, all: &[Placed]) -> Layer {
+    let own = l.marks.into_iter().map(|m| read_mark(m, shelf));
     let shared = l.shared.into_iter().filter_map(|i| all.get(i).cloned());
     Layer {
         name: l.name,

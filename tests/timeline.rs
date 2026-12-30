@@ -33,6 +33,7 @@ fn band() -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 

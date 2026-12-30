@@ -810,6 +810,7 @@ fn example() -> Drawing {
             again: None,
             place: None,
             twin: None,
+            import: None,
         });
     }
     d

@@ -323,6 +323,7 @@ impl<'a> Player<'a> {
                     opacity: self.env.opacity * made.tone,
                     line: made.line,
                     fade: None,
+                    picture: None,
                 },
                 key: self.env.mark << 44 | u64::from(m.id) << 32 | i as u64,
                 born: made.born,

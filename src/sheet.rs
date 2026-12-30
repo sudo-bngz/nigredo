@@ -154,6 +154,7 @@ mod tests {
                     again: None,
                     place: None,
                     twin: None,
+                    import: None,
                 });
             }
             for sheet in SHEETS {

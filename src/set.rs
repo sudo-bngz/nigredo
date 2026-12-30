@@ -142,6 +142,7 @@ impl Recorder {
         spans.sort_by(|a, b| a.1.from.total_cmp(&b.1.from));
         let mut some = false;
         for pad in d.pads() {
+            let times = d.times_of(pad, round.0);
             let mut one = Layer::new("");
             one.clips = Some(Vec::new());
             for (_, b) in spans.iter().filter(|(p, _)| *p == pad) {
@@ -161,9 +162,10 @@ impl Recorder {
                     leave: lasts(leave),
                     round: Some(Round {
                         zero: second(from),
-                        takes: second(round.1),
-                        length: round.0,
-                        beats: round.1 as f32,
+                        takes: second(round.1 * f64::from(times)),
+                        length: round.0 * times as f32,
+                        beats: round.1 as f32 * times as f32,
+                        times,
                     }),
                     ..Clip::new(second(came.max(0.0)), second(to.min(end)))
                 };
@@ -325,7 +327,10 @@ mod tests {
         assert_eq!((a[0].enter.way, a[0].leave.way), (Way::Fade, Way::Fade));
         assert!((a[0].leave.seconds - 2.0).abs() < 1e-4);
         assert_eq!((b.len(), b[0].from, b[0].to), (1, 16.0, 32.0));
-        assert_eq!(b[0].round, Some(Round { zero: 16.0, takes: 32.0, length: 8.0, beats: 16.0 }));
+        assert_eq!(
+            b[0].round,
+            Some(Round { zero: 16.0, takes: 32.0, length: 8.0, beats: 16.0, times: 1 })
+        );
         assert_eq!(film.round(), a[0].round);
     }
 

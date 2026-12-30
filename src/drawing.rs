@@ -140,7 +140,16 @@ impl Drawing {
 
     /// The loop of the stage, when the film is a set that was played there.
     pub fn round(&self) -> Option<Round> {
-        self.layers.iter().flat_map(|l| l.clips.iter().flatten()).find_map(|c| c.round)
+        let clips = self.layers.iter().flat_map(|l| l.clips.iter().flatten());
+        let round = clips.filter_map(|c| c.round).find(Round::is_played)?;
+        let by = round.times as f32;
+        Some(Round {
+            takes: round.takes / by,
+            length: round.length / by,
+            beats: round.beats / by,
+            times: 1,
+            ..round
+        })
     }
 
     /// Adds a mark to the layer being drawn on.

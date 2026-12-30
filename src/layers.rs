@@ -805,6 +805,21 @@ fn layer_row(app: &mut App, ui: &mut Ui, i: usize, wish: &mut Option<Wish>) -> (
         if item(ui, icons::copy, "Copy the layer", "", None).clicked() {
             *wish = Some(Wish::Copy);
         }
+        if let Some(film) = app.imported(i) {
+            if item(ui, icons::picture, "Fit in the sheet", "", None).clicked() {
+                app.fit_imports(i, false);
+            }
+            if item(ui, icons::picture, "Fill the sheet", "", None).clicked() {
+                app.fit_imports(i, true);
+            }
+            if let Some(fits) = film {
+                let hint = "a whole number of times";
+                if item(ui, icons::note, "Video in time with the loop", hint, Some(fits)).clicked()
+                {
+                    app.time_imports(i, !fits);
+                }
+            }
+        }
         effects::menu(app, ui);
         if app.drawing.layers.len() > 1 && item(ui, icons::bin, "Remove", "", None).clicked() {
             *wish = Some(Wish::Remove);

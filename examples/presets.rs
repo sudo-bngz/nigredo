@@ -41,6 +41,7 @@ fn main() -> std::io::Result<()> {
             again: None,
             place: None,
             twin: None,
+            import: None,
         });
     }
     let sheet = (COLUMNS as f32 * CELL, PRESETS.len().div_ceil(COLUMNS) as f32 * CELL);

@@ -28,6 +28,7 @@ fn mark(ink: [u8; 3], y: f32) -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 

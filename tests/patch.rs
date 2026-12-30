@@ -22,6 +22,7 @@ fn mark(patch: Patch) -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 

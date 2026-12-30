@@ -3,10 +3,14 @@
 use std::ops::Range;
 use std::sync::Mutex;
 
-use tiny_skia::{Color, Pixmap};
+use tiny_skia::{
+    Color, FillRule, FilterQuality, Paint, PathBuilder, Pattern, Pixmap, PixmapMut, SpreadMode,
+    Transform,
+};
 
 use crate::geometry::{Point, pt};
 use crate::mark::{Colour, Fade, Ink, Shape};
+use crate::media::Levels;
 use crate::raster::{self, FINE, Fit, Mask, Pool, Slope};
 
 pub fn paper(width: u32, height: u32, [r, g, b]: Colour) -> Option<Pixmap> {
@@ -45,6 +49,27 @@ pub(crate) fn cores() -> usize {
 
 /// The same with the shapes of several marks.
 pub(crate) fn draw_all(pixmap: &mut Pixmap, marks: &[&[Shape]], view: &View) {
+    if marks.iter().any(|m| m.iter().any(|s| s.picture.is_some())) {
+        // Pictures are laid by other means, each at its turn.
+        for run in
+            marks.iter().flat_map(|m| m.chunk_by(|a, b| a.picture.is_none() && b.picture.is_none()))
+        {
+            let shown = run[0].picture.as_ref().and_then(|p| p.media.picture(p.frame));
+            match shown {
+                Some(picture) => lay_picture(pixmap, &run[0], &picture, view),
+                None => {
+                    let bare = |s: &Shape| Shape {
+                        opacity: s.opacity * if s.picture.is_some() { 0.3 } else { 1.0 },
+                        picture: None,
+                        ..s.clone()
+                    };
+                    let run: Vec<Shape> = run.iter().map(bare).collect();
+                    draw_all(pixmap, &[&run], view);
+                }
+            }
+        }
+        return;
+    }
     let shapes = marks.iter().copied().flatten();
     let points = shapes.flat_map(|s| &s.contours).map(|c| c.points.len()).sum::<usize>();
     // A few points are drawn before the threads would have started.
@@ -84,6 +109,58 @@ pub(crate) fn draw_all(pixmap: &mut Pixmap, marks: &[&[Shape]], view: &View) {
             for r in sheaf.ready.iter().filter(|r| r.bottom >= from && r.top <= to) {
                 mask.paint(&sheaf.pool, &sheaf.pool.outlines[r.outlines.clone()], &r.ink, band);
             }
+        }
+    });
+}
+
+/// Fills the four corners of a shape with a picture.
+fn lay_picture(pixmap: &mut Pixmap, shape: &Shape, picture: &Levels, view: &View) {
+    let Some([a, b, c, d]) = shape.contours.first().and_then(|c| c.points.first_chunk::<4>())
+    else {
+        return;
+    };
+    let on = |p: &Point| ((p.x - view.origin.x) * view.scale, (p.y - view.origin.y) * view.scale);
+    let [a, b, c, d] = [a, b, c, d].map(on);
+    let far = |p: (f32, f32), q: (f32, f32)| (q.0 - p.0).hypot(q.1 - p.1);
+    let whole = picture.whole();
+    let scale = (far(a, b) / whole.width() as f32).max(far(a, d) / whole.height() as f32);
+    let from = picture.for_scale(scale);
+    let (w, h) = (from.width() as f32, from.height() as f32);
+    let along = Transform::from_row(
+        (b.0 - a.0) / w,
+        (b.1 - a.1) / w,
+        (d.0 - a.0) / h,
+        (d.1 - a.1) / h,
+        a.0,
+        a.1,
+    );
+    let mut path = PathBuilder::new();
+    path.move_to(a.0, a.1);
+    [b, c, d].iter().for_each(|p| path.line_to(p.0, p.1));
+    path.close();
+    // Without a surface, there is nothing to see.
+    let (Some(path), Some(_)) = (path.finish(), along.invert()) else {
+        return;
+    };
+    let (width, height) = (pixmap.width() as usize, pixmap.height() as usize);
+    let seen = path.bounds();
+    let first = seen.top().floor().clamp(0.0, height as f32) as usize;
+    let last = seen.bottom().ceil().clamp(0.0, height as f32) as usize;
+    if first >= last {
+        return;
+    }
+    let row = width * 4;
+    let rows = (last - first).div_ceil(cores() * 2).max(32);
+    let opacity = shape.opacity.clamp(0.0, 1.0);
+    let quality = FilterQuality::Bilinear;
+    let area = &mut pixmap.data_mut()[first * row..last * row];
+    share(area.chunks_mut(row * rows).enumerate(), cores(), |(i, band)| {
+        let high = (band.len() / row) as u32;
+        let up = Transform::from_translate(0.0, -((first + i * rows) as f32));
+        if let Some(mut band) = PixmapMut::from_bytes(band, width as u32, high) {
+            let shader = Pattern::new(from.as_ref(), SpreadMode::Pad, quality, opacity, along);
+            let paint = Paint { shader, anti_alias: true, ..Paint::default() };
+            band.fill_path(&path, &paint, FillRule::Winding, up, None);
         }
     });
 }

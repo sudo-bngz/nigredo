@@ -5,7 +5,7 @@ mod encode;
 mod motion;
 mod palette;
 mod vector;
-mod video;
+pub(crate) mod video;
 
 use std::path::{Path, PathBuf};
 
@@ -189,6 +189,15 @@ pub enum Error {
     /// The caller asked to stop.
     Stopped,
     Failed(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => f.write_str("stopped"),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
 }
 
 impl Error {

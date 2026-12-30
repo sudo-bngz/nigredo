@@ -84,6 +84,7 @@ fn drawing(clock: u8) -> Drawing {
         again: None,
         place: None,
         twin: None,
+        import: None,
     });
     d.excerpt = Some(Excerpt { track: Arc::new(clicks(120.0, 12.0)), from: 2.0, every: None });
     d.clock = Clock { now: 0.0, length: 4.0 };

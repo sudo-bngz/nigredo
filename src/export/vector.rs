@@ -124,6 +124,29 @@ struct Pen {
 
 impl Pen {
     fn draw(&mut self, out: &mut String, shape: &Shape, solid: &str) {
+        if let Some(p) = &shape.picture
+            && let Some(picture) = p.media.picture(p.frame)
+            && let Some([a, b, _, d]) = shape.contours.first().and_then(|c| c.points.first_chunk())
+        {
+            let (w, h) = (picture.whole().width(), picture.whole().height());
+            let across = |p: f32, q: f32| (q - p) / w as f32;
+            let down = |p: f32, q: f32| (q - p) / h as f32;
+            let _ = writeln!(
+                out,
+                "<image width=\"{w}\" height=\"{h}\" preserveAspectRatio=\"none\" \
+                 opacity=\"{:.2}\" transform=\"matrix({} {} {} {} {:.2} {:.2})\" \
+                 href=\"{}\"/>",
+                shape.opacity,
+                across(a.x, b.x),
+                across(a.y, b.y),
+                down(a.x, d.x),
+                down(a.y, d.y),
+                a.x,
+                a.y,
+                inside(picture.whole())
+            );
+            return;
+        }
         let colour = match shape.fade {
             Some(f) => {
                 self.count += 1;
@@ -163,6 +186,22 @@ impl Pen {
         }
         out.push_str("/>\n");
     }
+}
+
+/// A picture as a part of the text.
+fn inside(picture: &tiny_skia::Pixmap) -> String {
+    use base64::Engine as _;
+    let clear = picture.pixels().iter().any(|p| p.alpha() < 255);
+    let mut jpeg = Vec::new();
+    let encoder = jpeg_encoder::Encoder::new(&mut jpeg, 92);
+    let size = u16::try_from(picture.width()).ok().zip(u16::try_from(picture.height()).ok());
+    let photo = size.filter(|_| !clear).is_some_and(|(w, h)| {
+        encoder.encode(picture.data(), w, h, jpeg_encoder::ColorType::Rgba).is_ok()
+    });
+    let (kind, data) =
+        if photo { ("jpeg", jpeg) } else { ("png", picture.encode_png().unwrap_or_default()) };
+    let data = base64::engine::general_purpose::STANDARD.encode(data);
+    format!("data:image/{kind};base64,{data}")
 }
 
 fn hex([r, g, b]: Colour) -> String {

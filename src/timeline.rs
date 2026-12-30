@@ -36,19 +36,44 @@ pub struct Round {
     pub takes: f32,
     /// How many seconds of the layer are in it.
     pub length: f32,
-    /// How many beats it has.
+    /// How many beats it has, or 0 when it has nothing to do with the stage.
+    #[serde(default)]
     pub beats: f32,
+    /// How many loops of the stage it is, for what lasts longer than one.
+    #[serde(default = "once", skip_serializing_if = "is_once")]
+    pub times: u32,
+}
+
+fn once() -> u32 {
+    1
+}
+
+fn is_once(times: &u32) -> bool {
+    *times == 1
 }
 
 impl Round {
+    /// That of something that begins at this moment, and again each time it ends.
+    pub fn own(zero: f32, seconds: f32) -> Self {
+        Self { zero, takes: seconds, length: seconds, beats: 0.0, times: 1 }
+    }
+
+    /// Whether it was played on stage.
+    pub fn is_played(&self) -> bool {
+        self.beats > 0.0
+    }
+
     /// The beats per minute of the set that it comes from.
     pub fn tempo(&self) -> f32 {
         (self.beats * 60.0 / self.takes).clamp(20.0, 400.0)
     }
 
     fn is_safe(&self) -> bool {
+        let sane = |v: &f32| (0.05..=36e3).contains(v);
         self.zero.is_finite()
-            && [self.takes, self.length, self.beats].iter().all(|v| (0.05..=36e3).contains(v))
+            && [self.takes, self.length].iter().all(sane)
+            && (0.0..=36e3).contains(&self.beats)
+            && (1..=1000).contains(&self.times)
     }
 }
 
@@ -475,7 +500,19 @@ impl Layer {
 
     /// Its clips, or one for the whole film if it was never cut.
     pub fn spans(&self, length: f32) -> Vec<Clip> {
-        self.clips.clone().unwrap_or_else(|| vec![Clip::new(0.0, length)])
+        self.clips.clone().unwrap_or_else(|| vec![self.fresh_clip(0.0, length)])
+    }
+
+    /// The longest of its videos that go at their own speed, or 0.
+    pub fn film(&self) -> f32 {
+        let imports = self.marks.iter().filter_map(|p| p.mark.import.as_ref());
+        imports.filter(|i| !i.fits).map(|i| i.media.seconds).fold(0.0, f32::max)
+    }
+
+    /// A clip that nobody has changed yet. A video begins with it.
+    pub fn fresh_clip(&self, from: f32, to: f32) -> Clip {
+        let film = self.film();
+        Clip { round: (film > 0.0).then(|| Round::own(from, film)), ..Clip::new(from, to) }
     }
 
     /// Puts a clip on the layer. Whatever was in its place makes room.
@@ -524,7 +561,7 @@ impl Layer {
     /// The lines of its loop on stage: those of its rounds if it was played there,
     /// where the others are what the hand did.
     pub fn loop_lanes(&self) -> &[Lane] {
-        let played = self.clips.iter().flatten().any(|c| c.round.is_some());
+        let played = self.clips.iter().flatten().any(|c| c.round.is_some_and(|r| r.is_played()));
         if played { &self.inner } else { &self.lanes }
     }
 
@@ -604,6 +641,9 @@ impl Layer {
         let mut out: Vec<(Kind, u8)> = Vec::new();
         let mut seen: Vec<Patch> = Vec::new();
         for placed in &self.marks {
+            if placed.mark.import.is_some() {
+                continue;
+            }
             let patch = placed.mark.own_patch();
             if seen.contains(&patch) {
                 continue;

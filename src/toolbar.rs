@@ -347,6 +347,10 @@ fn files(app: &mut App, ui: &mut Ui) {
     if item(ui, icons::folder, "Open...", &key("O"), None).clicked() {
         app.go_to(ui.ctx(), Next::Ask);
     }
+    let hint = key("I");
+    if item(ui, icons::picture, "Import pictures and videos...", &hint, None).clicked() {
+        app.ask_for_import(ui.ctx());
+    }
     if item(ui, icons::export, "Save", &key("S"), None).clicked() {
         app.save(false);
     }

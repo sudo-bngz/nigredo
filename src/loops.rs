@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::ColorImage;
 use nigredo::film::Stage;
+use nigredo::packed::Packed;
 use nigredo::render::View;
 use nigredo::{Clock, Drawing};
 use tiny_skia::Pixmap;
@@ -42,7 +43,7 @@ pub struct Take {
 pub struct Frame {
     /// The part of the picture that has ink: left, top, width and height.
     pub area: [u32; 4],
-    data: Vec<u8>,
+    data: Packed,
     pub thumb: Option<Arc<ColorImage>>,
 }
 
@@ -91,11 +92,11 @@ impl Take {
         let now = length * i as f32 / self.frames.len() as f32;
         let picture = stage.frame(Clock { now, length }, None);
         let (area, ink) = crop(&picture);
-        let data = lz4_flex::compress_prepend_size(&ink);
+        let data = Packed::new(&ink, area[2], area[3]);
         // One in four is enough for a pad.
         let thumb = i.is_multiple_of(4).then(|| Arc::new(small(&picture)));
         let small = thumb.as_ref().map_or(0, |t| t.pixels().len() * 4);
-        self.bytes.fetch_add(data.len() + small, Ordering::Relaxed);
+        self.bytes.fetch_add(data.weight() + small, Ordering::Relaxed);
         if self.frames[i].set(Frame { area, data, thumb }).is_ok() {
             self.done.fetch_add(1, Ordering::Relaxed);
         }
@@ -250,8 +251,7 @@ impl<K: Send + 'static> Unpacker<K> {
                     let job = todo.lock().unwrap_or_else(PoisonError::into_inner).recv();
                     let Ok((key, take, i)) = job else { return };
                     let Some(frame) = take.get(i) else { continue };
-                    let pixels = lz4_flex::decompress_size_prepended(&frame.data);
-                    let pixels = pixels.unwrap_or_default();
+                    let pixels = frame.data.open();
                     if ready.send(Ready { key, area: frame.area, pixels }).is_err() {
                         return;
                     }
@@ -322,6 +322,7 @@ mod tests {
             again: None,
             place: None,
             twin: None,
+            import: None,
         });
         if moves {
             d.layers[0].effects = vec![nigredo::Effect::new(nigredo::Filter::Glitch)];
