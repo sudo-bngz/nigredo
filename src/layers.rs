@@ -4,12 +4,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{
-    Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Key, Layout, Modifiers, Popup,
-    Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit,
-    TextureHandle, TextureOptions, Ui, UiBuilder, pos2, vec2,
+    Align, Align2, Color32, ColorImage, Context, CursorIcon, FontId, Id, Key, Layout, Modifiers,
+    Popup, Rangef, Rect, Response, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind,
+    TextEdit, TextureHandle, TextureOptions, Ui, UiBuilder, pos2, vec2,
 };
 use nigredo::film::Stage;
 use nigredo::geometry::{Bounds, pt};
+use nigredo::live::Pad;
 use nigredo::render::View;
 use nigredo::{Blend, Colour, Drawing, Effect, Group, Layer, Placed};
 
@@ -155,6 +156,8 @@ enum Wish {
     /// Hides all the others, or shows them again.
     Alone(usize),
     Fold(u32),
+    /// Shows it alone, or with those that are already.
+    Solo(Pad, bool),
     Lock(usize),
     Blend(Blend),
     /// Where it goes: over that many layers, and in which group.
@@ -502,6 +505,25 @@ fn eye(ui: &mut Ui, r: Rect, hit: &Response, open: bool, ink: Color32) -> bool {
     eye_hit.on_hover_text("Show or hide. Alt: only this layer").clicked()
 }
 
+/// The S that shows something alone. Says whether it was clicked, and whether it joins
+/// what is seen alone already.
+pub fn solo(ui: &Ui, c: eframe::egui::Pos2, id: Id, on: bool, seen: bool) -> Option<bool> {
+    let r = Rect::from_center_size(c, vec2(16.0, 16.0));
+    let hit = ui.interact(r.expand(2.0), id, Sense::click());
+    if seen || on || hit.hovered() {
+        let (fill, ink) = match (on, hit.hovered()) {
+            (true, _) => (skin().gold, Color32::from_gray(24)),
+            (_, true) => (skin().lifted, skin().lit),
+            _ => (skin().key, skin().dim),
+        };
+        ui.painter().rect_filled(r, 3.0, fill);
+        ui.painter().text(c, Align2::CENTER_CENTER, "S", FontId::proportional(11.0), ink);
+    }
+    let hint = "Solo: only this one is seen. Shift: with those that are already";
+    let clicked = hit.on_hover_text(hint).clicked();
+    clicked.then(|| ui.input(|i| i.modifiers.shift || i.modifiers.command))
+}
+
 fn rows(app: &mut App, ui: &mut Ui, wish: &mut Option<Wish>) {
     let list = rows_of(&app.drawing);
     let mut places = Vec::with_capacity(list.len());
@@ -642,6 +664,11 @@ fn group_row(app: &mut App, ui: &mut Ui, id: u32, wish: &mut Option<Wish>) -> (R
         p.text(at, Align2::LEFT_CENTER, members.len().to_string(), count, skin().faint);
     }
     badge(ui, r, &group.effects);
+    let on = app.drawing.solo.contains(&Pad::Group(id));
+    let c = pos2(r.right() - 15.0, r.center().y);
+    if let Some(more) = solo(ui, c, hit.id.with("solo"), on, hit.contains_pointer()) {
+        *wish = Some(Wish::Solo(Pad::Group(id), more));
+    }
     if hit.double_clicked() {
         app.panel.rename(Named::Group(id), &group.name, false);
     } else if hit.clicked() || hit.secondary_clicked() {
@@ -731,8 +758,15 @@ fn layer_row(app: &mut App, ui: &mut Ui, i: usize, wish: &mut Option<Wish>) -> (
         badge(ui, r, &layer.effects);
     }
 
-    let lock = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), vec2(24.0, ROW));
+    let half = vec2(24.0, ROW / 2.0);
+    let lock = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y + ROW / 4.0), half);
     let lock_hit = ui.interact(lock, hit.id.with("lock"), Sense::click());
+    let pad = Pad::Layer(app.drawing.layers[i].id);
+    let c = pos2(lock.center().x, r.center().y - ROW / 4.0 + 2.0);
+    let on = app.drawing.solo.contains(&pad);
+    if let Some(more) = solo(ui, c, hit.id.with("solo"), on, hit.contains_pointer()) {
+        *wish = Some(Wish::Solo(pad, more));
+    }
     if locked || lock_hit.hovered() || hit.hovered() {
         let picture = if locked { icons::locked } else { icons::unlocked };
         let ink = if locked { skin().text } else { skin().faint };
@@ -808,6 +842,10 @@ fn grant(app: &mut App, wish: Wish) {
             app.panel.others = (i.min(active)..=i.max(active)).filter(|o| *o != active).collect();
             return;
         }
+        Wish::Solo(pad, more) => {
+            app.toggle_solo(pad, more);
+            return;
+        }
         Wish::Fold(id) => {
             let mut groups = app.drawing.groups.iter_mut();
             if let Some(g) = groups.find(|g| g.id == id) {
@@ -831,7 +869,7 @@ fn grant(app: &mut App, wish: Wish) {
         Wish::Merge => (icons::merge, "Merge down".into()),
         Wish::Remove => (icons::bin, "Remove".into()),
         // They left already.
-        Wish::Pick(..) | Wish::Also(_) | Wish::Until(_) | Wish::Fold(_) => return,
+        Wish::Pick(..) | Wish::Also(_) | Wish::Until(_) | Wish::Fold(_) | Wish::Solo(..) => return,
     };
     let row = |row: &Row| match *row {
         Row::Layer(i) => app.drawing.layers[i].name.clone(),
@@ -849,7 +887,7 @@ fn grant(app: &mut App, wish: Wish) {
     app.settle();
     let d = &mut app.drawing;
     match wish {
-        Wish::Pick(..) | Wish::Also(_) | Wish::Until(_) | Wish::Fold(_) => {}
+        Wish::Pick(..) | Wish::Also(_) | Wish::Until(_) | Wish::Fold(_) | Wish::Solo(..) => {}
         Wish::Show(Row::Layer(i)) => d.layers[i].visible ^= true,
         Wish::Show(Row::Group(id)) => {
             d.groups.iter_mut().filter(|g| g.id == id).for_each(|g| g.visible ^= true);
@@ -1028,6 +1066,7 @@ impl Thumbs {
                 ..layer.clone()
             };
             let only = Drawing {
+                solo: Vec::new(),
                 layers: vec![Layer { blend: Blend::Normal, ..shown }],
                 active: 0,
                 groups: Vec::new(),

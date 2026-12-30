@@ -13,6 +13,7 @@ use eframe::egui::{
     UiBuilder, pos2, vec2,
 };
 use nigredo::chance::hash;
+use nigredo::live::Pad;
 use nigredo::patch::Kind;
 use nigredo::timeline::SHORTEST;
 use nigredo::track::Track;
@@ -1147,7 +1148,7 @@ fn chosen(app: &App, i: usize) -> Target {
 
 fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     let layer = &app.drawing.layers[i];
-    let (visible, name) = (app.drawing.shows(layer), layer.name.clone());
+    let (visible, open, name) = (app.drawing.shows(layer), layer.visible, layer.name.clone());
     let automated = !layer.lanes.is_empty();
     let ink = layer.marks.last().map(|m| m.mark.settings.ink.on(app.drawing.paper));
     let active = i == app.drawing.active;
@@ -1183,16 +1184,16 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
         p.circle(pos2(title.left() + 30.0, middle), 4.5, ink, Stroke::new(1.0, skin().dim));
     }
     let shade = if visible { skin().words } else { skin().dim };
-    let words = p.with_clip_rect(title.with_max_x(title.right() - 56.0).intersect(p.clip_rect()));
+    let words = p.with_clip_rect(title.with_max_x(title.right() - 80.0).intersect(p.clip_rect()));
     let at = pos2(title.left() + 41.0, middle);
-    let field = title.with_min_x(at.x - 4.0).with_max_x(title.right() - 56.0);
+    let field = title.with_min_x(at.x - 4.0).with_max_x(title.right() - 80.0);
     if !layers::name_field(app, ui, Named::Layer(i), true, field) {
         words.text(at, Align2::LEFT_CENTER, &name, font(12.5), shade);
     }
 
     let spot = |x: f32| Rect::from_center_size(pos2(title.right() - x, middle), vec2(22.0, 20.0));
     let eye = ui.interact(spot(15.0), Id::unique("track eye").with(i), Sense::click());
-    let picture = if visible { icons::eye } else { icons::shut };
+    let picture = if open { icons::eye } else { icons::shut };
     let shade = if eye.hovered() { skin().lit } else { shade };
     picture(&p, Rect::from_center_size(spot(15.0).center(), vec2(16.0, 16.0)), shade);
     if eye.on_hover_text("Show or hide the layer. Alt: only this one").clicked() {
@@ -1214,6 +1215,12 @@ fn header(app: &mut App, ui: &mut Ui, i: usize, r: Rect, folded: bool) {
     icons::cables(&p, Rect::from_center_size(spot(39.0).center(), vec2(17.0, 17.0)), shade);
     if patch.on_hover_text("Open its patch in the rack (Space comes back)").clicked() {
         app.edit_patch_of(i);
+    }
+    let pad = Pad::Layer(app.drawing.layers[i].id);
+    let on = app.drawing.solo.contains(&pad);
+    let c = spot(63.0).center();
+    if let Some(more) = layers::solo(ui, c, Id::unique("track solo").with(i), on, true) {
+        app.toggle_solo(pad, more);
     }
     if folded {
         return;

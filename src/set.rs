@@ -34,7 +34,12 @@ pub struct Recorder {
     origin: Option<f64>,
     /// What has played, by pad and by the beat it began on.
     spans: HashMap<(Pad, u64), Begun>,
+    /// The beat on which those that did not wait came, which is after that on which
+    /// they would have begun.
+    late: HashMap<(Pad, u64), f64>,
     moves: HashMap<What, Moves>,
+    /// When others were seen alone: from this beat to that one.
+    hidden: Vec<(Pad, f64, f64)>,
     beat: f64,
 }
 
@@ -42,7 +47,14 @@ impl Recorder {
     /// Begins on the next bar, or with the first pad when nothing plays yet.
     pub fn new(show: &Show) -> Self {
         let origin = show.first().map(|_| (show.beat() / BAR).ceil() * BAR);
-        Self { origin, spans: HashMap::new(), moves: HashMap::new(), beat: show.beat() }
+        Self {
+            origin,
+            spans: HashMap::new(),
+            late: HashMap::new(),
+            moves: HashMap::new(),
+            hidden: Vec::new(),
+            beat: show.beat(),
+        }
     }
 
     /// How many beats are in it, or `None` while it waits.
@@ -70,8 +82,17 @@ impl Recorder {
                 old.to = Some((now, Transition::default()));
             }
         }
+        for (pad, _) in begun.iter().filter(|b| show.hides(b.0)) {
+            match self.hidden.iter_mut().find(|h| h.0 == *pad && h.2 == before) {
+                Some(h) => h.2 = now,
+                None => self.hidden.push((*pad, now, now)),
+            }
+        }
         for (pad, b) in begun {
-            self.spans.insert((pad, b.from.to_bits()), b);
+            let key = (pad, b.from.to_bits());
+            if self.spans.insert(key, b).is_none() && b.from < before - 0.15 {
+                self.late.insert(key, now);
+            }
         }
         if now < origin {
             return;
@@ -125,6 +146,8 @@ impl Recorder {
             one.clips = Some(Vec::new());
             for (_, b) in spans.iter().filter(|(p, _)| *p == pad) {
                 let from = b.from - origin;
+                let late = self.late.get(&(pad, b.from.to_bits()));
+                let came = late.map_or(from, |l| l - origin);
                 let leaves = b.to.map(|(to, by)| {
                     let long = if by.way == Default::default() { 0.0 } else { by.seconds };
                     (to - origin + f64::from(long), by)
@@ -142,12 +165,15 @@ impl Recorder {
                         length: round.0,
                         beats: round.1 as f32,
                     }),
-                    ..Clip::new(second(from.max(0.0)), second(to.min(end)))
+                    ..Clip::new(second(came.max(0.0)), second(to.min(end)))
                 };
                 if clip.length() >= crate::timeline::SHORTEST {
                     one.put_clip(clip, second(end));
                     some = true;
                 }
+            }
+            for (_, a, b) in self.hidden.iter().filter(|h| h.0 == pad) {
+                one.cut_out(second(a - origin), second(b - origin));
             }
             for i in d.layers_of(pad) {
                 let layer = &mut film.layers[i];
@@ -387,6 +413,32 @@ mod tests {
             assert_eq!(layer.pose(now).unwrap().size, 1.0);
         }
         assert!(film.only(k.pad(1)).is_same(&loops), "it can be played again as it was");
+    }
+
+    #[test]
+    fn what_a_solo_hides_is_cut_out() {
+        let mut k = Desk::new();
+        k.rec = Some(Recorder::new(&k.show));
+        k.show.press(k.pad(1));
+        k.wait(6.7);
+        k.show.toggle_solo(k.pad(2), false);
+        k.wait(2.0);
+        k.show.toggle_solo(k.pad(2), false);
+        k.wait(3.0);
+        let (film, _) = k.film().unwrap();
+        let times = |i: usize| -> Vec<(f32, f32)> {
+            let clips = film.layers[i].clips.iter().flatten();
+            clips.map(|c| (c.from, c.to)).collect()
+        };
+        let near = |a: &[(f32, f32)], b: &[(f32, f32)]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1)
+        };
+        // At 60, from beat 4 on, and two seconds for a beat.
+        assert!(near(&times(0), &[(0.0, 8.0), (12.0, 24.0)]), "{:?}", times(0));
+        assert!(near(&times(1), &[(8.0, 12.0)]) && times(1)[0].0 > 7.9, "{:?}", times(1));
+        let clips = film.layers[0].clips.as_ref().unwrap();
+        assert_eq!(clips[0].round, clips[1].round, "it goes on in time");
     }
 
     #[test]

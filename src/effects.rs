@@ -717,7 +717,7 @@ fn around(d: &Drawing, place: Bounds) -> Bounds {
 
 /// The drawing with nothing but what the effects are done to.
 fn alone(d: &Drawing, subject: Subject) -> Drawing {
-    let mut d = Drawing { plays: false, ..d.clone() };
+    let mut d = Drawing { plays: false, solo: Vec::new(), ..d.clone() };
     let bare = |l: Layer| Layer { visible: true, opacity: 1.0, blend: Blend::Normal, ..l };
     match subject {
         Subject::Sheet => {}

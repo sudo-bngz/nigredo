@@ -165,7 +165,7 @@ folder of your system, and offered again after a crash.
 
 ![The layers panel, with a group and the effects of a layer](docs/layers.png)
 
-Each layer has an eye, a lock, an opacity and a blend mode. Drag them to change
+Each layer has an eye, a solo, a lock, an opacity and a blend mode. Drag them to change
 their order, double-click a name to change it. `cmd`/`ctrl` or `shift` click chooses several,
 and `cmd`/`ctrl` `g` groups them: a group hides, fades and moves as one. Drawing with the background color
 erases the layer you are on, and shows what is under it. In an SVG they are groups
