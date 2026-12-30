@@ -265,7 +265,7 @@ impl Live {
         self.reels.retain(|p, _| pads.contains(p));
         for pad in pads {
             let mut only = d.only(pad);
-            only.clock = Clock { now: 0.0, length };
+            only.clock = Clock { now: 0.0, length: length * d.times_of(pad, length) as f32 };
             match self.reels.get_mut(&pad) {
                 Some(reel) if reel.take.size == size => reel.follow(only, view, size),
                 _ => {
@@ -356,6 +356,11 @@ impl Live {
         }
     }
 
+    /// Has all the loops made again.
+    pub fn forget_loops(&mut self) {
+        self.reels.clear();
+    }
+
     /// How many beats a pad has played, or would have if it had begun with the clock.
     fn since(&self, pad: Pad) -> f64 {
         self.show.pose(pad).map_or(self.show.beat(), |(_, since)| since)
@@ -411,10 +416,11 @@ pub fn under_hand(d: &Drawing) -> Pad {
 
 /// How the mark that the hand begins now comes back, if it does.
 pub fn again(app: &mut App) -> Option<Again> {
-    let round = app.stage_loop().1;
+    let (length, round) = app.stage_loop();
     let d = &app.drawing;
     let live = app.live.as_mut().filter(|l| l.looper.on)?;
     let pad = under_hand(d);
+    let round = round * f64::from(d.times_of(pad, length));
     if live.show.light(pad) == Light::Off {
         // With nothing else on it, there is no reason to wait.
         let marks = d.layers_of(pad).into_iter().flat_map(|i| &d.layers[i].marks);
@@ -584,6 +590,8 @@ impl App {
                 }
             }
         }
+        // What is longer than the loop takes several of them.
+        let rounds = |pad: Pad| round * f64::from(d.times_of(pad, length));
         // What is asked for now is shown at the next frame.
         let ahead = seconds.min(0.1) * f64::from(live.show.tempo) / 60.0;
         for (pad, reel) in &mut live.reels {
@@ -592,7 +600,7 @@ impl App {
                 continue;
             }
             let since = live.show.pose(*pad).map_or(0.0, |(_, since)| since + ahead);
-            let Some(i) = reel.take.at(since / round) else {
+            let Some(i) = reel.take.at(since / rounds(*pad)) else {
                 continue;
             };
             let mark = mark_of(&reel.take, i);
@@ -618,7 +626,8 @@ impl App {
                 continue;
             };
             if live.sketching.insert(pad) {
-                let now = (live.since(pad) / round).fract() as f32 * length;
+                let length = length * d.times_of(pad, length) as f32;
+                let now = (live.since(pad) / rounds(pad)).fract() as f32 * length;
                 let clock = Clock { now, length };
                 live.sketcher.ask(pad, Arc::new(only), view, size, clock);
             }
@@ -684,7 +693,7 @@ impl App {
             }
             // The small pictures go round all the time.
             let since = live.show.pose(*pad).map_or(live.show.beat(), |(_, since)| since);
-            let share = (since / round).fract();
+            let share = (since / rounds(*pad)).fract();
             let i = reel.take.at(share).map(|i| i / 4 * 4);
             let found = i.and_then(|i| Some((i, reel.take.get(i)?.thumb.clone()?)));
             if let Some((i, image)) = found {
@@ -1457,7 +1466,8 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                     cap(ui, r.min + vec2(14.0, 14.0), key.symbol_or_name());
                 }
                 if let Some((_, since)) = live.show.pose(*pad) {
-                    let round = app.stage_loop().1;
+                    let (length, round) = app.stage_loop();
+                    let round = round * f64::from(d.times_of(*pad, length));
                     let share = (since / round).fract() as f32;
                     let y = screen.bottom() - 1.5;
                     let x = screen.left()..=screen.left() + screen.width() * share;
@@ -2021,6 +2031,7 @@ mod tests {
             again,
             place: None,
             twin: None,
+            import: None,
         });
     }
 

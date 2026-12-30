@@ -31,6 +31,7 @@ fn mark(patch: Option<Patch>, y: f32) -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 

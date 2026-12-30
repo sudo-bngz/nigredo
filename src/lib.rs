@@ -19,6 +19,8 @@ pub mod layer;
 pub mod listen;
 pub mod live;
 pub mod mark;
+pub mod media;
+pub mod packed;
 pub mod patch;
 pub mod pen;
 pub mod project;

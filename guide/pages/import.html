@@ -1,0 +1,37 @@
+Import
+Bring your own pictures and videos in, then draw, mix and play with them.
+<h1>Pictures and videos</h1>
+<p class="lead">Drop a photo or a video on the window. It gets a layer of its own, and from there it is like anything that you draw: it moves, it takes effects, it plays live.</p>
+{{shot:import|A picture under a drawing, with film grain on the picture only.}}
+
+<h2 id="bring">Bring them in</h2>
+<ul>
+<li>Drop one file or several on the window, or choose <b>File</b>, <b>Import pictures and videos</b>: <kbd>cmd</kbd> <kbd>i</kbd> (<kbd>ctrl</kbd> <kbd>i</kbd> on Linux and Windows).</li>
+<li>Each file becomes a layer with its name, over the one that you are on. Nigredo reads them in the background, and tells how far it is.</li>
+<li>Then the selection has it: drag it to move it, drag a corner to resize it, or turn it with the handle at the top.</li>
+<li>Right-click its layer for <b>Fit in the sheet</b> and <b>Fill the sheet</b>.</li>
+</ul>
+
+<h2 id="time">Videos in time</h2>
+<ul>
+<li>On a sheet where nothing else moves, the loop becomes as long as the video. Otherwise the loop stays as it is.</li>
+<li>A video that is shorter than the loop begins again. To have no jump at the end of the loop, right-click its layer and choose <b>Video in time with the loop</b>: its speed changes a little, so that it goes round a whole number of times.</li>
+<li>In <a href="arrange.html">the arrangement</a>, a video begins with its clip. If you have clips already, a new one is put at the playhead.</li>
+<li>In <a href="live.html">the live view</a>, its layer is a pad. A video that is longer than the loop of the stage takes several of them before it begins again, up to about a minute.</li>
+</ul>
+
+<h2 id="formats">What it reads</h2>
+<ul>
+<li><b>Pictures</b>: PNG, JPEG, WebP, TIFF, BMP, TGA, QOI, ICO, HDR, EXR, DDS, PNM, SVG. Transparent parts stay transparent.</li>
+<li><b>Moving pictures</b>: animated GIF, PNG and WebP.</li>
+<li><b>Videos</b>: MP4, MOV, MKV, WebM, AVI, MPEG, WMV, FLV and most of the others, ProRes and transparent WebM too. They need <a href="https://ffmpeg.org">ffmpeg</a>, as the export of videos does.</li>
+<li><b>On a Mac</b>: also HEIC from an iPhone, RAW from a camera, and PSD, which the system reads. Elsewhere, ffmpeg tries, and may not manage all of them.</li>
+</ul>
+
+<h2 id="limits">Good to know</h2>
+<ul>
+<li>The first five minutes of a video are used, at 30 frames a second at most. Up to 25 seconds it is kept at 1920 pixels, longer ones are made smaller to spare the memory.</li>
+<li>The sound of a video is not taken. To have it, open the same sound with <b>Music</b>.</li>
+<li>Pictures are kept in the <code>.nigredo</code> file. Videos are not: keep them in the same folder. If one is missing, Nigredo says so and shows its place in grey. Import a file of the same name to bring it back.</li>
+<li>An SVG is taken as a picture, so its lines cannot be changed one by one.</li>
+</ul>

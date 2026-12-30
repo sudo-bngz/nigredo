@@ -3,7 +3,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::drawing::{Clock, Scene};
-use crate::geometry::{Bounds, Contour, Placement, Point};
+use crate::geometry::{Bounds, Contour, Placement, Point, pt};
+use crate::media::Media;
 use crate::patch::{self, Env, Patch};
 use crate::timeline::Turned;
 
@@ -186,6 +187,46 @@ pub struct Mark {
     pub place: Option<Placement>,
     /// The mark that this one is a copy of: chance does the same to both.
     pub twin: Option<usize>,
+    /// What comes from a file, and is laid between the first and the last sample.
+    pub import: Option<Import>,
+}
+
+/// A picture or a video on the sheet.
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub media: Arc<Media>,
+    /// A video goes a whole number of times in the loop, instead of at its own speed.
+    pub fits: bool,
+}
+
+impl Import {
+    /// Which frame is seen at a moment.
+    fn frame(&self, clock: Clock) -> usize {
+        let long = self.media.seconds;
+        if long <= 0.0 {
+            return 0;
+        }
+        let now = if self.fits {
+            let times = (clock.length / long).round().max(1.0);
+            clock.share() * times * long
+        } else {
+            clock.now
+        };
+        self.media.frame_at(now)
+    }
+}
+
+/// A frame that fills a shape of four corners, from its top left one.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub media: Arc<Media>,
+    pub frame: usize,
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.media, &o.media) && self.frame == o.frame
+    }
 }
 
 /// A gesture that comes back at its time in the loop. Times are shares of the loop,
@@ -237,6 +278,8 @@ pub struct Shape {
     /// Stroke width, or `None` for a filled shape.
     pub line: Option<f32>,
     pub fade: Option<Fade>,
+    /// What fills it instead of its ink.
+    pub picture: Option<Picture>,
 }
 
 /// Ink running out from one point to another.
@@ -259,6 +302,7 @@ impl Shape {
             contours: self.contours.iter().map(move_all).collect(),
             line: self.line.map(|w| w * scale),
             fade: self.fade.map(|f| Fade { from: place.apply(f.from), to: place.apply(f.to), ..f }),
+            picture: self.picture.clone(),
             ..*self
         }
     }
@@ -314,6 +358,7 @@ impl Mark {
             turned,
         };
         let shapes = match &self.patch {
+            _ if self.import.is_some() => self.laid(scene.clock).into_iter().collect(),
             Some(patch) => patch::play(patch, &self.samples, env),
             // The toolbar is only a patch like another.
             None => patch::play(&Patch::from_settings(s), &self.samples, env),
@@ -323,6 +368,23 @@ impl Mark {
         };
         let scale = place.scale();
         shapes.iter().map(|s| s.placed(place, scale)).collect()
+    }
+
+    /// The picture that it holds, before it was moved.
+    fn laid(&self, clock: Clock) -> Option<Shape> {
+        let import = self.import.as_ref()?;
+        let (a, b) = (self.samples.first()?.at, self.samples.last()?.at);
+        let corners = vec![a, pt(b.x, a.y), b, pt(a.x, b.y)];
+        let picture = Picture { media: import.media.clone(), frame: import.frame(clock) };
+        Some(Shape {
+            contours: vec![Contour { points: corners, smooth: false, closed: true }],
+            // Seen while a video is read, or when it is missing.
+            ink: Ink::Colour([128; 3]),
+            opacity: self.settings.opacity,
+            line: None,
+            fade: None,
+            picture: Some(picture),
+        })
     }
 
     /// How long the hand took. A tap still takes a moment.
@@ -335,6 +397,9 @@ impl Mark {
 
     /// What was drawn in the first seconds.
     pub fn first(&self, seconds: f32) -> Self {
+        if self.import.is_some() {
+            return self.clone();
+        }
         let start = self.samples.first().map_or(0.0, |s| s.time);
         let samples = self.samples.iter().copied();
         let samples = samples.take_while(|s| s.time - start <= seconds).collect();
@@ -345,6 +410,9 @@ impl Mark {
     pub fn moves(&self) -> bool {
         if self.again.is_some() {
             return true;
+        }
+        if let Some(import) = &self.import {
+            return import.media.is_film();
         }
         match &self.patch {
             Some(patch) => patch.moves(),

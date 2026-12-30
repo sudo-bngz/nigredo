@@ -184,6 +184,7 @@ impl App {
             again: stage::again(self),
             place: None,
             twin: None,
+            import: None,
         });
         self.lift();
     }

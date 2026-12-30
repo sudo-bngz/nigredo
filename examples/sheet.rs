@@ -67,6 +67,7 @@ fn main() -> std::io::Result<()> {
             again: None,
             place: None,
             twin: None,
+            import: None,
         });
     }
     let sheet = (5.0 * CELL, 3.0 * CELL);

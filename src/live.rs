@@ -59,6 +59,16 @@ impl Drawing {
         (0..self.layers.len()).filter(|i| mine(&self.layers[*i])).collect()
     }
 
+    /// How many loops of this many seconds a pad takes before it begins again: more
+    /// than one for a video that is longer.
+    pub fn times_of(&self, pad: Pad, length: f32) -> u32 {
+        /// The longest that is worth being prepared, in seconds.
+        const MOST: f32 = 64.0;
+        let film = self.layers_of(pad).iter().map(|i| self.layers[*i].film()).fold(0.0, f32::max);
+        let most = (MOST / length).floor().max(1.0);
+        ((film / length - 0.02).ceil().clamp(1.0, most)) as u32
+    }
+
     /// Nothing but a pad, with all its ink: how it lies on the others is not its
     /// own affair.
     pub fn only(&self, pad: Pad) -> Self {

@@ -28,6 +28,7 @@ fn band(ink: Ink, y: f32, start: f32) -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 

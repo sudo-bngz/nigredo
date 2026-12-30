@@ -125,6 +125,13 @@ impl Select {
         self.hold = None;
     }
 
+    /// Takes the hand, with one mark chosen.
+    pub fn choose(&mut self, id: usize) {
+        self.forget();
+        self.on = true;
+        self.chosen.insert(id);
+    }
+
     pub fn holds(&self) -> bool {
         self.hold.is_some()
     }

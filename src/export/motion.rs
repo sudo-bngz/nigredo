@@ -299,6 +299,7 @@ mod tests {
                 again: None,
                 place: None,
                 twin: None,
+                import: None,
             });
         }
         d.layers[0].effects = vec![Effect::new(Filter::Ripple)];

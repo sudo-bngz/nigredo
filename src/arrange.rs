@@ -1384,7 +1384,8 @@ fn add_clip(app: &mut App, i: usize, scale: &Scale, at: f32) {
     let on = app.drawing.layers[i].name.clone();
     app.remember_on(icons::tracks, "Add clip", &on);
     let length = app.length;
-    let place = app.drawing.layers[i].put_clip(Clip::new(from, to), length);
+    let fresh = app.drawing.layers[i].fresh_clip(from, to);
+    let place = app.drawing.layers[i].put_clip(fresh, length);
     app.arrange.clip = Some((i, place));
     app.retimed();
 }

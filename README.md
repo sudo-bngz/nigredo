@@ -80,6 +80,7 @@ strip below shows the options of whatever is active.
 | `e` | export |
 | `cmd`/`ctrl` `s` | save, and with `shift` under another name |
 | `cmd`/`ctrl` `o` | open |
+| `cmd`/`ctrl` `i` | import pictures and videos |
 | `cmd`/`ctrl` `n` | clear |
 | `cmd`/`ctrl` `z` | undo, and with `shift` redo |
 | `cmd`/`ctrl` `k` | keep this version |
@@ -160,6 +161,16 @@ on the window.
 
 What is not saved is kept aside every few seconds, in `nigredo/aside` in the data
 folder of your system, and offered again after a crash.
+
+### Pictures and videos
+
+![A picture under a drawing, with an effect on the picture only](docs/import.png)
+
+Drop files on the window, or press `cmd`/`ctrl` `i`: each one gets a layer, which can
+be moved, resized, filtered, arranged and played live. Most kinds of pictures are read
+(PNG, JPEG, WebP, TIFF, SVG, EXR, GIF..., and HEIC, RAW and PSD on a Mac), and with
+ffmpeg most kinds of videos, for their first five minutes and without their sound.
+Pictures are kept in the `.nigredo` file. It only tells where the videos are.
 
 ### Layers
 

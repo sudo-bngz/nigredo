@@ -39,7 +39,7 @@ pub fn ffmpeg() -> Option<&'static Path> {
         .as_deref()
 }
 
-fn tool() -> Result<Command, Error> {
+pub(crate) fn tool() -> Result<Command, Error> {
     let Some(path) = ffmpeg() else {
         let how = format!("This format needs ffmpeg, which was not found ({HOW_TO_GET_IT}).");
         return Err(Error::Failed(how));
@@ -57,10 +57,10 @@ fn tool() -> Result<Command, Error> {
 }
 
 /// A file that goes away with whoever needed it.
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(pub(crate) PathBuf);
 
 impl Scratch {
-    fn new(extension: &str) -> Self {
+    pub(crate) fn new(extension: &str) -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("nigredo-{}-{n}.{extension}", std::process::id());
@@ -76,7 +76,7 @@ impl Drop for Scratch {
 }
 
 /// A process that does not outlive the work it does.
-struct Running(Child);
+pub(crate) struct Running(pub(crate) Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -88,7 +88,7 @@ impl Drop for Running {
 
 impl Running {
     /// Waits for the end, and tells what ffmpeg complained about.
-    fn finish(mut self) -> Result<(), Error> {
+    pub(crate) fn finish(mut self) -> Result<(), Error> {
         drop(self.0.stdin.take());
         let mut said = String::new();
         if let Some(mut e) = self.0.stderr.take() {

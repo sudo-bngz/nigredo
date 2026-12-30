@@ -33,6 +33,7 @@ fn mark(tool: Tool, patch: Option<Arc<Patch>>, y: f32) -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 

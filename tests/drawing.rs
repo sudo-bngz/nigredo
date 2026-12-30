@@ -37,6 +37,7 @@ fn loop_mark(tool: Tool, samples: usize) -> Mark {
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 

@@ -59,6 +59,7 @@ r            reroll: same gestures, new chance
 e            export: pictures, films, outlines
 cmd/ctrl n   clear: new sheet, and shift for a new layer
 cmd/ctrl s   save, and shift for another name
+cmd/ctrl i   import pictures and videos
 cmd/ctrl o   open
 z            guides: center, thirds, zones that Instagram covers
 tab          hide the toolbar
@@ -192,6 +193,8 @@ pub struct App {
     /// Seconds of a loop.
     pub length: f32,
     pub music: Music,
+    /// Reads pictures and videos in the background.
+    pub importer: crate::import::Importer,
     pub note: String,
     pub bar: bool,
     pub help: bool,
@@ -203,7 +206,7 @@ impl App {
         drawing: Drawing,
         out: PathBuf,
         track: Option<PathBuf>,
-        file: Option<PathBuf>,
+        asked: Vec<PathBuf>,
     ) -> Self {
         let files = Files::new();
         let mut music = Music::default();
@@ -227,6 +230,7 @@ impl App {
             ],
             select: Select::default(),
             wet: None,
+            importer: Default::default(),
             surface: None,
             plates: Plates::default(),
             panel: Panel::default(),
@@ -275,9 +279,11 @@ impl App {
             bar: true,
             help: false,
         };
-        if let Some(path) = file {
-            app.open_file(&cc.egui_ctx, &path);
+        let (media, drawings) = crate::import::sorted(asked);
+        if let Some(path) = drawings.first() {
+            app.open_file(&cc.egui_ctx, path);
         }
+        app.import(&cc.egui_ctx, media);
         app
     }
 
@@ -442,6 +448,7 @@ impl App {
         if let Some(live) = &mut self.live {
             live.recorder = None;
         }
+        self.load_media(ctx);
         match &self.cue {
             Some(Cue { track: Some(track), .. }) => self.music.open(ctx, track.clone()),
             Some(Cue { track: None, .. }) => self.put_on(Track::groove()),
@@ -466,6 +473,9 @@ impl App {
             self.remember_on(icons::plus, "New layer", "");
             self.add_layer();
             (self.panel.open, self.panel.history) = (true, false);
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::I)) {
+            self.ask_for_import(ui.ctx());
         }
         if ui.input_mut(|i| i.consume_key(both, Key::S)) {
             self.save(true);
@@ -647,14 +657,12 @@ impl App {
 
     /// Takes the track that has just been read, if there is one.
     fn receive(&mut self, ui: &Ui) {
-        let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        match dropped {
-            Some(path) if path.extension().is_some_and(|e| e == EXTENSION) => {
-                self.go_to(ui.ctx(), Next::Open(path));
-            }
-            Some(path) => self.load(ui.ctx(), path),
-            None => {}
+        let dropped: Vec<PathBuf> =
+            ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_owned()).collect());
+        if !dropped.is_empty() {
+            self.take_dropped(ui.ctx(), dropped);
         }
+        self.receive_media(ui);
         match self.music.received() {
             Some(Ok(track)) => {
                 let waited = self.cue.is_some();
@@ -722,8 +730,13 @@ impl App {
 
     /// The music is another one, which even a still drawing hears.
     fn unheard(&mut self) {
+        self.forget_pictures();
+    }
+
+    /// What was drawn already is not as it was.
+    pub fn forget_pictures(&mut self) {
         self.plates.clear();
-        self.surface = None;
+        (self.surface, self.lens) = (None, None);
         self.changed();
     }
 
@@ -836,7 +849,7 @@ impl App {
     }
 
     /// The arrangement, when nothing covers it.
-    fn arranges(&self) -> bool {
+    pub fn arranges(&self) -> bool {
         self.arrange.open && !self.rack_open
     }
 
@@ -1638,6 +1651,7 @@ impl App {
                         again,
                         place: None,
                         twin: None,
+                        import: None,
                     });
                     self.note.clear();
                     if let Some(note) = stage::unseen(self) {
@@ -1982,12 +1996,10 @@ impl App {
             palette::show(self, ui, self.free(table));
             self.bar_height = toolbar::show(self, ui, table);
         }
-        if !self.note.is_empty() {
-            let galley = ui.painter().layout_no_wrap(
-                self.note.clone(),
-                FontId::proportional(12.0),
-                Color32::WHITE,
-            );
+        let note = self.importer.says().unwrap_or_else(|| self.note.clone());
+        if !note.is_empty() {
+            let galley =
+                ui.painter().layout_no_wrap(note, FontId::proportional(12.0), Color32::WHITE);
             let floor = self.floor(table);
             let corner = pos2(table.left(), floor) + vec2(18.0, -16.0 - galley.size().y);
             let area = Rect::from_min_size(corner, galley.size());

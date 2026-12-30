@@ -460,6 +460,16 @@ pub fn layers(p: &Painter, r: Rect, c: Color32) {
     }
 }
 
+/// A landscape in its frame.
+pub fn picture(p: &Painter, r: Rect, c: Color32) {
+    let line = Stroke::new(r.width() / 14.0, c);
+    let frame = Rect::from_min_max(at(r, 3.0, 5.0), at(r, 21.0, 19.0));
+    p.rect_stroke(frame, 2.0, line, StrokeKind::Middle);
+    let hills = [(3.0, 17.0), (9.0, 11.0), (13.0, 15.0), (16.0, 12.5), (21.0, 17.0)];
+    p.line(hills.map(|(x, y)| at(r, x, y)).to_vec(), line);
+    p.circle_filled(at(r, 15.5, 9.0), r.width() / 14.0, c);
+}
+
 pub fn eye(p: &Painter, r: Rect, c: Color32) {
     let line = Stroke::new(r.width() / 14.0, c);
     let lid = |sign: f32| {

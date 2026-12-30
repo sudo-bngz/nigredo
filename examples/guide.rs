@@ -26,11 +26,12 @@ use nigredo::{
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-const PAGES: [(&str, &str); 13] = [
+const PAGES: [(&str, &str); 14] = [
     ("index", "Start"),
     ("examples", "Examples"),
     ("draw", "Draw"),
     ("layers", "Layers"),
+    ("import", "Import"),
     ("effects", "Effects"),
     ("patch", "Patch"),
     ("motion", "Motion"),
@@ -132,7 +133,16 @@ fn wave(centre: Point, width: f32, height: f32) -> Vec<Sample> {
 }
 
 fn by_hand(settings: Settings, samples: Vec<Sample>, centre: Point) -> Mark {
-    Mark { settings, patch: None, samples, centre, again: None, place: None, twin: None }
+    Mark {
+        settings,
+        patch: None,
+        samples,
+        centre,
+        again: None,
+        place: None,
+        twin: None,
+        import: None,
+    }
 }
 
 fn patched(patch: Patch, ink: Colour, samples: Vec<Sample>, centre: Point) -> Mark {
@@ -145,6 +155,7 @@ fn patched(patch: Patch, ink: Colour, samples: Vec<Sample>, centre: Point) -> Ma
         again: None,
         place: None,
         twin: None,
+        import: None,
     }
 }
 
