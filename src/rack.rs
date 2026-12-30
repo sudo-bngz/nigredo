@@ -26,7 +26,7 @@ const COLUMNS: [&[Family]; 5] = [
     &[Family::Growth, Family::Noise],
     &[Family::Symmetry],
     &[Family::Motion],
-    &[Family::Music],
+    &[Family::Music, Family::Rave],
 ];
 
 const HEAD: f32 = 34.0;

@@ -166,4 +166,37 @@ pub const LOOKS: &[Look] = &[
         ],
     },
     Look { name: "One bit", about: "A computer of 1984", list: &[(F::Dither, &[2.5, 2.0, 0.0])] },
+    Look {
+        name: "Rave tape",
+        about: "Filmed at 5 am, copied by a friend",
+        list: &[
+            (F::Bloom, &[45.0, 22.0, 30.0]),
+            (F::Halation, &[45.0, 34.0, 40.0, 290.0]),
+            (F::Vhs, &[45.0, 22.0, 24.0, 16.0, 14.0]),
+            (F::Tube, &[28.0, 12.0, 16.0, 30.0, 3.0]),
+            (F::Contrast, &[14.0, 26.0]),
+            (F::Grain, &[34.0, 1.2, 80.0]),
+            (F::Vignette, &[55.0, 55.0, 70.0, 40.0]),
+        ],
+    },
+    Look {
+        name: "Flyer",
+        about: "Found on a car after the party",
+        list: &[
+            (F::Contrast, &[0.0, 30.0]),
+            (F::Halftone, &[6.0, 45.0, 70.0, 100.0]),
+            (F::Split, &[3.0, 0.0, 30.0]),
+            (F::Grain, &[40.0, 1.4, 70.0]),
+        ],
+    },
+    Look {
+        name: "Laser haze",
+        about: "Smoke in front of the lights",
+        list: &[
+            (F::ZoomBlur, &[30.0, 50.0, 50.0, 55.0]),
+            (F::Bloom, &[80.0, 40.0, 14.0]),
+            (F::Split, &[3.0, 0.0, 60.0]),
+            (F::Grain, &[30.0, 1.0, 80.0]),
+        ],
+    },
 ];
