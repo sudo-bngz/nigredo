@@ -4,6 +4,7 @@ use crate::chance::fresh_seed;
 use crate::effect::Effect;
 use crate::geometry::{Bounds, Point, pt};
 use crate::layer::{Group, Layer, Placed, acts};
+use crate::live::Pad;
 use crate::mark::{Colour, Mark, Shape};
 use crate::render::{self, View};
 use crate::timeline::{Lane, Round, Target};
@@ -64,6 +65,9 @@ pub struct Drawing {
     /// From the bottom to the top. There is always at least one.
     pub layers: Vec<Layer>,
     pub groups: Vec<Group>,
+    /// The only layers and groups to be seen while one works, or none for all of
+    /// them. No file keeps it.
+    pub solo: Vec<Pad>,
     /// What is played together in front of people.
     pub scenes: Vec<crate::live::Scene>,
     /// The knobs that turn while it is played.
@@ -96,6 +100,7 @@ impl Drawing {
             paper: [255; 3],
             layers: vec![Layer::new("Layer 1")],
             groups: Vec::new(),
+            solo: Vec::new(),
             scenes: Vec::new(),
             dials: Default::default(),
             effects: Vec::new(),
@@ -165,9 +170,27 @@ impl Drawing {
         self.layers.iter().filter(|l| self.shows(l))
     }
 
-    /// Whether neither the layer nor its group is hidden.
+    /// Whether neither the layer nor its group is hidden, nor left out by others that
+    /// are seen alone.
     pub fn shows(&self, layer: &Layer) -> bool {
+        self.is_open(layer) && !self.is_left_out(layer)
+    }
+
+    /// Whether neither the layer nor its group is hidden.
+    pub fn is_open(&self, layer: &Layer) -> bool {
         layer.visible && self.group_of(layer).is_none_or(|g| g.visible)
+    }
+
+    /// Whether others are seen alone.
+    fn is_left_out(&self, layer: &Layer) -> bool {
+        let is = |l: &Layer, pad: &Pad| match pad {
+            Pad::Layer(id) => l.id == *id,
+            Pad::Group(id) => l.group == Some(*id),
+        };
+        // One that is gone leaves nobody out.
+        let there = |pad: &&Pad| self.layers.iter().any(|l| is(l, pad));
+        let mut solo = self.solo.iter().filter(there).peekable();
+        solo.peek().is_some() && !solo.any(|pad| is(layer, pad))
     }
 
     pub fn group_of(&self, layer: &Layer) -> Option<&Group> {
@@ -286,6 +309,7 @@ impl Drawing {
         };
         let music = |d: &Self| d.excerpt.as_ref().map(|e| (Arc::as_ptr(&e.track), e.from, e.every));
         (self.seed, self.paper, self.active, self.plays) == (o.seed, o.paper, o.active, o.plays)
+            && self.solo == o.solo
             && self.effects == o.effects
             && self.lanes == o.lanes
             && self.groups.len() == o.groups.len()

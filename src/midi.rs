@@ -44,6 +44,8 @@ pub enum Touch {
     /// By their place, as with the keys of the keyboard.
     Pad(u8),
     Scene(u8),
+    /// Shows a pad alone.
+    Solo(u8),
     Tap,
     Black,
     Loop,
@@ -59,6 +61,7 @@ impl Touch {
             Self::Dial(i) => after(i, DIALS).map(Self::Dial),
             Self::Pad(i) => after(i, pads).map(Self::Pad),
             Self::Scene(i) => after(i, scenes).map(Self::Scene),
+            Self::Solo(i) => after(i, pads).map(Self::Solo),
             _ => None,
         }
     }

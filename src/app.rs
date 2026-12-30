@@ -7,6 +7,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use nigredo::geometry::{Bounds, Point, Station, pt};
+use nigredo::live::Pad;
 use nigredo::patch::{Family, Kind, Preset};
 use nigredo::project::{Cue, EXTENSION, Hand, Paper, Project};
 use nigredo::render::View;
@@ -1447,6 +1448,24 @@ impl App {
         self.changed();
     }
 
+    /// Shows a layer or a group alone, or everything again. It is no step for undo.
+    pub fn toggle_solo(&mut self, pad: Pad, more: bool) {
+        self.settle();
+        let was = self.drawing.solo.contains(&pad);
+        self.drawing.solo.retain(|p| more && *p != pad);
+        if !was {
+            self.drawing.solo.push(pad);
+        }
+        // The hand goes where one can see what it does.
+        let d = &self.drawing;
+        if !d.shows(&d.layers[d.active])
+            && let Some(top) = d.layers_of(pad).pop().filter(|_| !was)
+        {
+            self.choose_layer(top);
+        }
+        self.redraw_layers();
+    }
+
     pub fn choose_layer(&mut self, i: usize) {
         if i != self.drawing.active {
             self.settle();
@@ -1526,6 +1545,8 @@ impl App {
     }
 
     pub fn open_export(&mut self, ui: &Ui) {
+        // Solo is only for the one who works.
+        let all = Drawing { solo: Vec::new(), ..self.drawing.clone() };
         // Nothing is drawn meanwhile, so nothing needs to be heard.
         self.ear = None;
         self.music.rest();
@@ -1536,8 +1557,7 @@ impl App {
         let film = self.film.as_ref();
         // An arrangement is a film, even while it rests.
         habits.film(film.is_some_and(|f| f.runs || self.is_arranged()), self.length);
-        self.export =
-            Some(ExportScreen::new(ui, &self.drawing, self.place, habits, self.files.name()));
+        self.export = Some(ExportScreen::new(ui, &all, self.place, habits, self.files.name()));
     }
 
     /// Returns whether the export screen has taken the window.

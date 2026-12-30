@@ -518,6 +518,11 @@ impl App {
                         live.show.play(&present(&self.drawing, scene));
                     }
                 }
+                Deed::Press(Touch::Solo(i)) => {
+                    if let Some(pad) = pads.get(usize::from(i)) {
+                        live.show.toggle_solo(*pad, false);
+                    }
+                }
                 Deed::Press(Touch::Tap) => live.tap(time),
                 Deed::Press(Touch::Black) => live.black = !live.black,
                 Deed::Press(Touch::Loop) => live.looper.on = !live.looper.on,
@@ -621,7 +626,7 @@ impl App {
 
         let mut plates = Vec::new();
         for pad in d.pads() {
-            let Some((mut pose, _)) = live.show.pose(pad) else {
+            let Some((mut pose, _)) = live.show.pose(pad).filter(|_| !live.show.hides(pad)) else {
                 continue;
             };
             let (opacity, blend) = match pad {
@@ -827,10 +832,19 @@ impl App {
         let Event::Key { key, physical_key, pressed: true, repeat, modifiers } = event else {
             return false;
         };
+        let place = physical_key.unwrap_or(*key);
+        if modifiers.alt && !modifiers.command && !modifiers.ctrl {
+            let pads = self.drawing.pads();
+            let i = KEYS.iter().position(|k| *k == place);
+            let pad = i.and_then(|i| pads.iter().rev().nth(i));
+            if let Some(pad) = pad.filter(|_| !repeat) {
+                live.show.toggle_solo(*pad, modifiers.shift);
+            }
+            return i.is_some();
+        }
         if !modifiers.is_none() {
             return false;
         }
-        let place = physical_key.unwrap_or(*key);
         if let Some(i) = KEYS.iter().position(|k| *k == place) {
             live.caps.insert(place, *key);
             let pads = self.drawing.pads();
@@ -880,6 +894,8 @@ pub fn keys(app: &mut App, ui: &Ui) {
 enum Wish {
     Press(Pad),
     Alone(Pad),
+    /// Shows it alone, or with those that are already.
+    Solo(Pad, bool),
     /// Draws on it from now on.
     Choose(Pad),
     Play(usize),
@@ -1410,7 +1426,8 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                 let reel = live.reels.get(pad);
                 if let Some((texture, _, _)) = reel.and_then(|r| r.small.as_ref()) {
                     let small = crate::sheet::fit(shape, screen);
-                    let dim = if light == Light::Off { 150 } else { 255 };
+                    let seen = light != Light::Off && !live.show.hides(*pad);
+                    let dim = if seen { 255 } else { 150 };
                     let shade = Color32::from_white_alpha(dim);
                     ui.painter().image(texture.id(), small, WHOLE, shade);
                 }
@@ -1456,7 +1473,15 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                 let shift = ui.input(|i| i.modifiers.shift);
                 let free =
                     ui.ctx().layer_id_at(r.center()).is_none_or(|l| l.order != Order::Foreground);
-                if hit.contains_pointer() && down && free && !live.midi.teaches {
+                let corner = pos2(r.right() - 14.0, r.top() + 14.0);
+                let id = Id::unique("pad solo").with(i);
+                let on = live.show.is_solo(*pad);
+                if let Some(more) = crate::layers::solo(ui, corner, id, on, true) {
+                    *wish = Some(Wish::Solo(*pad, more));
+                }
+                let mark = Rect::from_center_size(corner, vec2(20.0, 20.0));
+                let apart = ui.input(|i| i.pointer.latest_pos().is_some_and(|p| mark.contains(p)));
+                if hit.contains_pointer() && !apart && down && free && !live.midi.teaches {
                     *wish = Some(if shift { Wish::Choose(*pad) } else { Wish::Press(*pad) });
                 }
                 Popup::context_menu(&hit).frame(menu_frame()).show(|ui| {
@@ -1476,6 +1501,7 @@ fn show_pads(app: &App, ui: &mut Ui, live: &Live, wish: &mut Option<Wish>) {
                     hit.on_hover_text(text);
                 }
                 teach(ui, &live.midi, Touch::Pad(i as u8), r, wish);
+                teach(ui, &live.midi, Touch::Solo(i as u8), mark, wish);
             }
         });
     }
@@ -1524,6 +1550,7 @@ fn show_lesson(ui: &Ui, live: &Live, area: Rect) {
         None => "Click a knob, a pad, a scene or a button, then move what will play it.".to_owned(),
         Some(Touch::Dial(i)) => format!("Knob {}: turn a knob or a fader.", i + 1),
         Some(Touch::Pad(i)) => format!("Pad {}: press a key or a pad.", i + 1),
+        Some(Touch::Solo(i)) => format!("Solo of pad {}: press a key or a pad.", i + 1),
         Some(Touch::Scene(i)) => format!("Scene {}: press a key or a pad.", i + 1),
         Some(_) => "Press a key or a pad.".to_owned(),
     };
@@ -1903,6 +1930,7 @@ fn grant(app: &mut App, wish: Wish) {
     match wish {
         Wish::Press(pad) => live.show.press(pad),
         Wish::Alone(pad) => live.show.play(&[pad]),
+        Wish::Solo(pad, more) => live.show.toggle_solo(pad, more),
         Wish::Choose(pad) => {
             if let Some(top) = app.drawing.layers_of(pad).pop() {
                 app.choose_layer(top);

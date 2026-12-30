@@ -41,7 +41,7 @@ impl Drawing {
     /// The pads, from the bottom. What is hidden has none.
     pub fn pads(&self) -> Vec<Pad> {
         let mut out = Vec::new();
-        for layer in self.visible() {
+        for layer in self.layers.iter().filter(|l| self.is_open(l)) {
             let pad = layer.group.map_or(Pad::Layer(layer.id), Pad::Group);
             if out.last() != Some(&pad) {
                 out.push(pad);
@@ -94,6 +94,7 @@ impl Drawing {
             effects: Vec::new(),
             lanes: Vec::new(),
             scenes: Vec::new(),
+            solo: Vec::new(),
             active: 0,
             plays: true,
             ..self.clone()
@@ -144,6 +145,8 @@ pub struct Show {
     pub quantum: f32,
     pub by: Transition,
     runs: HashMap<Pad, Run>,
+    /// The only pads that are seen, and whether they were off before.
+    solo: Vec<(Pad, bool)>,
     taps: Vec<f64>,
 }
 
@@ -155,7 +158,15 @@ const PAUSE: f64 = 2.0;
 impl Show {
     pub fn new(tempo: f32) -> Self {
         let by = Transition { way: Way::Fade, seconds: 1.0, ..Transition::default() };
-        Self { beat: 0.0, tempo, quantum: 4.0, by, runs: HashMap::new(), taps: Vec::new() }
+        Self {
+            beat: 0.0,
+            tempo,
+            quantum: 4.0,
+            by,
+            runs: HashMap::new(),
+            solo: Vec::new(),
+            taps: Vec::new(),
+        }
     }
 
     pub fn beat(&self) -> f64 {
@@ -258,8 +269,41 @@ impl Show {
             && self.runs.keys().filter(on).count() == pads.len()
     }
 
+    /// Shows only this pad, at once, or all of them again. With `more`, it joins those
+    /// that are seen alone, or leaves them. The others go on in time meanwhile.
+    pub fn toggle_solo(&mut self, pad: Pad, more: bool) {
+        let was = self.solo.iter().any(|s| s.0 == pad);
+        let goes = |p: Pad| if more { p == pad } else { p != pad || was };
+        let (gone, stays) = std::mem::take(&mut self.solo).into_iter().partition(|s| goes(s.0));
+        self.solo = stays;
+        for (p, _) in Vec::<(Pad, bool)>::into_iter(gone).filter(|s| s.1) {
+            // It only played for that.
+            let cut = Transition { way: Way::Cut, ..self.by };
+            if let Some(r) = self.runs.get_mut(&p).filter(|r| r.to.is_none()) {
+                r.to = Some((self.beat, cut));
+            }
+        }
+        if !was {
+            let off = !matches!(self.light(pad), Light::On | Light::Ends);
+            if off {
+                self.start_now(pad);
+            }
+            self.solo.push((pad, off));
+        }
+    }
+
+    pub fn is_solo(&self, pad: Pad) -> bool {
+        self.solo.iter().any(|s| s.0 == pad)
+    }
+
+    /// Whether others are seen alone.
+    pub fn hides(&self, pad: Pad) -> bool {
+        !self.solo.is_empty() && !self.is_solo(pad)
+    }
+
     /// Forgets the pads that are gone.
     pub fn keep(&mut self, pads: &[Pad]) {
+        self.solo.retain(|s| pads.contains(&s.0));
         self.runs.retain(|p, _| pads.contains(p));
     }
 
@@ -388,6 +432,29 @@ mod tests {
         s.advance(1.3);
         s.press(B);
         assert_eq!(s.pose(B).unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn a_pad_is_seen_alone_and_the_others_go_on() {
+        let mut s = show();
+        s.press(A);
+        s.advance(8.0);
+        let since = s.pose(A).unwrap().1;
+        // It was off: it plays for the time of the solo.
+        s.toggle_solo(B, false);
+        assert!(s.hides(A) && !s.hides(B) && s.light(B) == Light::On);
+        s.advance(2.0);
+        s.toggle_solo(B, false);
+        s.advance(0.1);
+        assert!(!s.hides(A) && s.light(B) == Light::Off);
+        assert!((s.pose(A).unwrap().1 - since - 2.1).abs() < 1e-6, "it never stopped");
+        s.toggle_solo(A, false);
+        s.toggle_solo(B, true);
+        assert!(!s.hides(A) && !s.hides(B));
+        s.toggle_solo(A, false);
+        s.advance(0.1);
+        assert_eq!((s.light(A), s.light(B)), (Light::On, Light::Off));
+        assert!(!s.hides(B), "nothing is seen alone any more");
     }
 
     #[test]

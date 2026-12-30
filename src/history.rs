@@ -45,6 +45,7 @@ impl Moment {
             clock: now.clock,
             excerpt: now.excerpt.clone(),
             plays: now.plays,
+            solo: now.solo.clone(),
             ..(*self.drawing).clone()
         }
     }

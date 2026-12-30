@@ -400,6 +400,7 @@ impl Project {
         let version = |v: FileVersion| {
             let layers = v.layers.into_iter().map(|l| read_layer(l, &patch, &marks)).collect();
             let still = Drawing {
+                solo: Vec::new(),
                 seed: v.seed,
                 paper: v.paper,
                 active: v.active,
@@ -463,6 +464,7 @@ impl Project {
             }
         });
         let drawing = repaired_drawing(Drawing {
+            solo: Vec::new(),
             groups: file.groups,
             scenes: file.scenes,
             dials: dial::repaired(file.dials),

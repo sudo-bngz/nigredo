@@ -500,6 +500,16 @@ impl Layer {
         at
     }
 
+    /// Leaves nothing of its clips in this span.
+    pub fn cut_out(&mut self, from: f32, to: f32) {
+        if to - from >= SHORTEST {
+            let hole = self.put_clip(Clip::new(from, to), 0.0);
+            if let Some(clips) = &mut self.clips {
+                clips.remove(hole);
+            }
+        }
+    }
+
     /// Its effects as the lines have them at this moment.
     pub fn effects_at(&self, now: f32) -> Vec<Effect> {
         match self.inner_at(now) {
